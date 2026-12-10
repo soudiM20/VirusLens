@@ -11,6 +11,8 @@ export interface IExtractionMetadata {
   chunkCount: number;
   extractor: string;
   isScannedLikely: boolean;
+  ocrPagesUsed: number;
+  ocrPageNumbers: number[];
 }
 
 export interface IDocumentVersion extends MongooseDocument {
@@ -39,7 +41,9 @@ const extractionMetadataSchema = new Schema<IExtractionMetadata>(
     totalCharacters: { type: Number, required: true, min: 0 },
     chunkCount: { type: Number, required: true, min: 0 },
     extractor: { type: String, required: true },
-    isScannedLikely: { type: Boolean, required: true, default: false }
+    isScannedLikely: { type: Boolean, required: true, default: false },
+    ocrPagesUsed: { type: Number, required: true, min: 0, default: 0 },
+    ocrPageNumbers: { type: [Number], default: [] }
   },
   { _id: false }
 );

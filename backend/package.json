@@ -12,6 +12,8 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@napi-rs/canvas": "^0.1.100",
+    "@qdrant/js-client-rest": "^1.20.0",
     "bcrypt": "^5.1.1",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
@@ -22,7 +24,9 @@
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.12.1",
     "multer": "^2.5.0",
+    "openai": "^4.104.0",
     "pdfjs-dist": "^5.7.284",
+    "tesseract.js": "^6.0.1",
     "zod": "^3.24.2"
   },
   "devDependencies": {

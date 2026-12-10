@@ -3,8 +3,14 @@ import { DocumentModel, type IDocument } from '../models/Document.js';
 import { DocumentVersion, type IDocumentVersion } from '../models/DocumentVersion.js';
 import { ApiError } from '../utils/ApiError.js';
 import { validateUploadedPdf } from '../utils/pdfValidation.js';
-import { enqueueDocumentIngestion } from './ingestion.service.js';
+import {
+  coordinateDocumentDeletion,
+  type DeletionDeps,
+  type DeletionResult
+} from './deletion.service.js';
+import { enqueueDocumentIngestion, type IngestionDeps } from './ingestion.service.js';
 import { deletePrivatePdf, savePrivatePdf } from './storage.service.js';
+import { deleteVersionVectors } from './vector.service.js';
 
 export interface DocumentDto {
   id: string;
@@ -70,7 +76,8 @@ function toVersionDto(version: IDocumentVersion): DocumentVersionDto {
 
 export async function uploadNewDocument(
   userId: string,
-  file: Express.Multer.File
+  file: Express.Multer.File,
+  deps: IngestionDeps = {}
 ): Promise<{ document: DocumentDto; version: DocumentVersionDto }> {
   const safeFilename = validateUploadedPdf(file);
   const stored = await savePrivatePdf(userId, file.buffer);
@@ -105,7 +112,7 @@ export async function uploadNewDocument(
       errorMessage: null
     });
 
-    enqueueDocumentIngestion(doc._id.toString(), 1);
+    enqueueDocumentIngestion(doc._id.toString(), 1, deps);
 
     return {
       document: toDocumentDto(doc),
@@ -117,6 +124,134 @@ export async function uploadNewDocument(
     await DocumentModel.deleteOne({ _id: documentId }).catch(() => undefined);
     throw error;
   }
+}
+
+export async function replaceUserDocument(
+  userId: string,
+  documentId: string,
+  file: Express.Multer.File,
+  deps: IngestionDeps = {}
+): Promise<{ document: DocumentDto; version: DocumentVersionDto }> {
+  const doc = await DocumentModel.findOne({
+    _id: documentId,
+    userId,
+    status: { $ne: 'deleting' }
+  });
+
+  if (!doc) {
+    throw new ApiError(404, 'Document not found', 'DOCUMENT_NOT_FOUND');
+  }
+
+  const inFlightVersion = await DocumentVersion.findOne({
+    documentId: doc._id,
+    status: { $in: ['pending', 'processing'] }
+  }).lean();
+
+  if (inFlightVersion) {
+    throw new ApiError(
+      409,
+      'A version of this document is currently processing. Please wait before replacing.',
+      'VERSION_PROCESSING_IN_PROGRESS'
+    );
+  }
+
+  const safeFilename = validateUploadedPdf(file);
+  const stored = await savePrivatePdf(userId, file.buffer);
+  const nextVersionNumber = doc.latestVersion + 1;
+
+  try {
+    const version = await DocumentVersion.create({
+      documentId: doc._id,
+      userId,
+      versionNumber: nextVersionNumber,
+      originalFilename: safeFilename,
+      storageRef: stored.storageRef,
+      mimeType: 'application/pdf',
+      fileSize: stored.fileSize,
+      sha256: stored.sha256,
+      status: 'pending',
+      extractionMetadata: null,
+      errorMessage: null
+    });
+
+    doc.latestVersion = nextVersionNumber;
+    if (doc.activeVersion === null) {
+      doc.status = 'pending';
+    }
+    doc.lastError = null;
+    await doc.save();
+
+    enqueueDocumentIngestion(doc._id.toString(), nextVersionNumber, deps);
+
+    return {
+      document: toDocumentDto(doc),
+      version: toVersionDto(version)
+    };
+  } catch (error) {
+    await deletePrivatePdf(stored.storageRef).catch(() => undefined);
+    await DocumentVersion.deleteOne({
+      documentId: doc._id,
+      versionNumber: nextVersionNumber
+    }).catch(() => undefined);
+    throw error;
+  }
+}
+
+export async function retryUserDocumentIngestion(
+  userId: string,
+  documentId: string,
+  deps: IngestionDeps = {}
+): Promise<{ document: DocumentDto; version: DocumentVersionDto }> {
+  const doc = await DocumentModel.findOne({
+    _id: documentId,
+    userId,
+    status: { $ne: 'deleting' }
+  });
+
+  if (!doc) {
+    throw new ApiError(404, 'Document not found', 'DOCUMENT_NOT_FOUND');
+  }
+
+  const latestVersion = await DocumentVersion.findOne({
+    documentId: doc._id,
+    versionNumber: doc.latestVersion
+  });
+
+  if (!latestVersion) {
+    throw new ApiError(404, 'Document version not found', 'VERSION_NOT_FOUND');
+  }
+
+  if (latestVersion.status !== 'failed') {
+    throw new ApiError(
+      409,
+      `Latest version (v${latestVersion.versionNumber}) has status "${latestVersion.status}" and cannot be retried`,
+      'VERSION_NOT_RETRYABLE'
+    );
+  }
+
+  await deleteVersionVectors({
+    userId,
+    documentId,
+    documentVersion: latestVersion.versionNumber,
+    client: deps.qdrantClient
+  }).catch(() => undefined);
+
+  latestVersion.status = 'pending';
+  latestVersion.errorMessage = null;
+  await latestVersion.save();
+
+  if (doc.activeVersion === null) {
+    doc.status = 'pending';
+  }
+  doc.lastError = null;
+  await doc.save();
+
+  enqueueDocumentIngestion(doc._id.toString(), latestVersion.versionNumber, deps);
+
+  return {
+    document: toDocumentDto(doc),
+    version: toVersionDto(latestVersion)
+  };
 }
 
 export async function listUserDocuments(userId: string): Promise<DocumentDto[]> {
@@ -169,33 +304,8 @@ export async function getUserDocumentVersions(
 
 export async function deleteUserDocument(
   userId: string,
-  documentId: string
-): Promise<{ deletedDocumentId: string; deletedVersionsCount: number }> {
-  const doc = await DocumentModel.findOneAndUpdate(
-    { _id: documentId, userId, status: { $ne: 'deleting' } },
-    { $set: { status: 'deleting' } },
-    { new: true }
-  );
-
-  if (!doc) {
-    throw new ApiError(404, 'Document not found', 'DOCUMENT_NOT_FOUND');
-  }
-
-  const versions = await DocumentVersion.find({ documentId, userId });
-  const storageRefs = new Set<string>([doc.storedFileRef]);
-  for (const v of versions) {
-    storageRefs.add(v.storageRef);
-  }
-
-  for (const ref of storageRefs) {
-    await deletePrivatePdf(ref);
-  }
-
-  const versionDeleteResult = await DocumentVersion.deleteMany({ documentId, userId });
-  await DocumentModel.deleteOne({ _id: documentId, userId });
-
-  return {
-    deletedDocumentId: documentId,
-    deletedVersionsCount: versionDeleteResult.deletedCount ?? 0
-  };
+  documentId: string,
+  deps: DeletionDeps = {}
+): Promise<DeletionResult> {
+  return coordinateDocumentDeletion(userId, documentId, deps);
 }

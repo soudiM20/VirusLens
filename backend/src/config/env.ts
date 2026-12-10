@@ -23,11 +23,15 @@ const envSchema = z.object({
   OPENAI_API_KEY: z.string().optional().default(''),
   OPENAI_EMBEDDING_MODEL: z.string().default('text-embedding-3-small'),
   OPENAI_CHAT_MODEL: z.string().default('gpt-4o-mini'),
+  EMBEDDING_BATCH_SIZE: z.coerce.number().int().min(1).max(2048).default(50),
+  EMBEDDING_DIMENSIONS: z.coerce.number().int().positive().default(1536),
   MAX_FILE_SIZE_MB: z.coerce.number().positive().default(25),
   MAX_OCR_PAGES: z.coerce.number().int().positive().default(30),
+  OCR_MIN_PAGE_CHARS: z.coerce.number().int().min(0).default(30),
   UPLOAD_DIR: z.string().default('./uploads'),
   CHUNK_SIZE: z.coerce.number().int().min(100).max(8000).default(1200),
-  CHUNK_OVERLAP: z.coerce.number().int().min(0).max(2000).default(200)
+  CHUNK_OVERLAP: z.coerce.number().int().min(0).max(2000).default(200),
+  INGESTION_RECOVERY_MS: z.coerce.number().int().min(1000).default(60000)
 });
 
 export type Env = z.infer<typeof envSchema>;

@@ -1,6 +1,21 @@
 import { getDocument, VerbosityLevel } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { env } from '../config/env.js';
 import { ApiError } from '../utils/ApiError.js';
 import type { ExtractedPage } from './chunking.service.js';
+import {
+  createTesseractOcrSession,
+  NodeCanvasFactory,
+  renderPdfPageToPng,
+  type OcrSession,
+  type OcrSessionFactory
+} from './ocr.service.js';
+
+export interface PdfExtractionOptions {
+  ocrEnabled?: boolean;
+  maxOcrPages?: number;
+  minPageCharsForOcr?: number;
+  ocrSessionFactory?: OcrSessionFactory;
+}
 
 export interface PdfExtractionResult {
   pages: ExtractedPage[];
@@ -12,6 +27,8 @@ export interface PdfExtractionResult {
     totalCharacters: number;
     extractor: string;
     isScannedLikely: boolean;
+    ocrPagesUsed: number;
+    ocrPageNumbers: number[];
   };
 }
 
@@ -146,10 +163,18 @@ function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-export async function extractPdfPages(buffer: Buffer): Promise<PdfExtractionResult> {
+export async function extractPdfPages(
+  buffer: Buffer,
+  options: PdfExtractionOptions = {}
+): Promise<PdfExtractionResult> {
   if (!buffer || buffer.length === 0) {
     throw new ApiError(400, 'Cannot extract text from an empty PDF buffer', 'EMPTY_FILE');
   }
+
+  const ocrEnabled = options.ocrEnabled ?? true;
+  const maxOcrPages = options.maxOcrPages ?? env.MAX_OCR_PAGES;
+  const minPageCharsForOcr = options.minPageCharsForOcr ?? env.OCR_MIN_PAGE_CHARS;
+  const ocrSessionFactory = options.ocrSessionFactory ?? createTesseractOcrSession;
 
   // pdfjs-dist v5 expects an explicit Uint8Array (not a Node Buffer subclass)
   const uint8Data = Uint8Array.from(buffer);
@@ -157,25 +182,69 @@ export async function extractPdfPages(buffer: Buffer): Promise<PdfExtractionResu
   const loadingTask = getDocument({
     data: uint8Data,
     verbosity: VerbosityLevel.ERRORS,
-    disableFontFace: true
+    disableFontFace: true,
+    CanvasFactory: NodeCanvasFactory as unknown as Record<string, unknown>
   });
 
   let pdfDoc: Awaited<typeof loadingTask.promise> | null = null;
+  let ocrSession: OcrSession | null = null;
 
   try {
     pdfDoc = await loadingTask.promise;
     const pageCount = pdfDoc.numPages;
     const pages: ExtractedPage[] = [];
     const emptyPageNumbers: number[] = [];
+    const ocrPageNumbers: number[] = [];
     let nonEmptyPageCount = 0;
     let tablePagesCount = 0;
     let totalCharacters = 0;
+    let nativeInsufficientPages = 0;
 
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
       const page = await pdfDoc.getPage(pageNumber);
       try {
         const content = await page.getTextContent();
-        const { text, hasTable } = reconstructPageLayout(content.items as unknown[]);
+        let { text, hasTable } = reconstructPageLayout(content.items as unknown[]);
+        const nonWhitespaceLen = text.replace(/\s+/g, '').length;
+
+        if (ocrEnabled && nonWhitespaceLen < minPageCharsForOcr) {
+          const opList = await page.getOperatorList();
+          const hasRenderableContent = opList.fnArray.length > 0;
+
+          if (hasRenderableContent) {
+            nativeInsufficientPages++;
+            if (ocrPageNumbers.length >= maxOcrPages) {
+              throw new ApiError(
+                422,
+                `Document requires OCR on more than the allowed limit of ${maxOcrPages} pages`,
+                'OCR_PAGE_LIMIT_EXCEEDED'
+              );
+            }
+
+            if (!ocrSession) {
+              ocrSession = await ocrSessionFactory();
+            }
+
+            const pngBuffer = await renderPdfPageToPng(page as unknown as Parameters<typeof renderPdfPageToPng>[0]);
+            let ocrText: string;
+            try {
+              ocrText = (await ocrSession.recognize(pngBuffer)).trim();
+            } catch (ocrErr) {
+              const ocrMsg = ocrErr instanceof Error ? ocrErr.message : 'OCR worker error';
+              throw new ApiError(
+                422,
+                `OCR extraction failed on page ${pageNumber}: ${ocrMsg}`,
+                'OCR_FAILED'
+              );
+            }
+
+            ocrPageNumbers.push(pageNumber);
+            if (ocrText.replace(/\s+/g, '').length > nonWhitespaceLen) {
+              text = ocrText;
+              hasTable = false;
+            }
+          }
+        }
 
         pages.push({ pageNumber, text, hasTable });
 
@@ -200,7 +269,10 @@ export async function extractPdfPages(buffer: Buffer): Promise<PdfExtractionResu
     }
 
     const isScannedLikely =
-      pageCount > 0 && (nonEmptyPageCount === 0 || emptyPageNumbers.length / pageCount >= 0.75);
+      pageCount > 0 &&
+      (ocrPageNumbers.length > 0 ||
+        nonEmptyPageCount === 0 ||
+        (nativeInsufficientPages + emptyPageNumbers.length) / pageCount >= 0.75);
 
     return {
       pages,
@@ -210,8 +282,10 @@ export async function extractPdfPages(buffer: Buffer): Promise<PdfExtractionResu
         emptyPageNumbers,
         tablePagesCount,
         totalCharacters,
-        extractor: 'pdfjs-dist',
-        isScannedLikely
+        extractor: ocrPageNumbers.length > 0 ? 'pdfjs-dist+tesseract' : 'pdfjs-dist',
+        isScannedLikely,
+        ocrPagesUsed: ocrPageNumbers.length,
+        ocrPageNumbers
       }
     };
   } catch (error) {
@@ -221,6 +295,9 @@ export async function extractPdfPages(buffer: Buffer): Promise<PdfExtractionResu
     const message = error instanceof Error ? error.message : 'Malformed or unreadable PDF';
     throw new ApiError(400, `Failed to parse PDF file: ${message}`, 'INVALID_PDF');
   } finally {
+    if (ocrSession) {
+      await ocrSession.terminate().catch(() => undefined);
+    }
     if (pdfDoc) {
       await pdfDoc.destroy();
     }

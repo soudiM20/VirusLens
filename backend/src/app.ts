@@ -4,6 +4,7 @@ import express from 'express';
 import helmet from 'helmet';
 import { isDatabaseConnected } from './config/db.js';
 import { env } from './config/env.js';
+import { checkQdrantHealth } from './config/qdrant.js';
 import { errorHandler, notFoundHandler } from './middleware/error.middleware.js';
 import { apiRateLimiter } from './middleware/rateLimit.middleware.js';
 import authRoutes from './routes/auth.routes.js';
@@ -23,11 +24,13 @@ export function createApp() {
   app.use(cookieParser());
   app.use('/api', apiRateLimiter);
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
+    const qdrant = env.NODE_ENV === 'test' ? 'skipped' : await checkQdrantHealth();
     res.status(200).json({
       status: 'ok',
       service: 'virallens-backend',
       database: isDatabaseConnected() ? 'connected' : 'disconnected',
+      qdrant,
       timestamp: new Date().toISOString()
     });
   });

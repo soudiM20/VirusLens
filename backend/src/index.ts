@@ -1,10 +1,42 @@
+import { createApp } from './app.js';
 import { connectDatabase } from './config/db.js';
 import { env } from './config/env.js';
-import { createApp } from './app.js';
+import { ensureQdrantCollection } from './config/qdrant.js';
+import { processPendingDeletionJobs } from './services/deletion.service.js';
+import { recoverInterruptedIngestions } from './services/ingestion.service.js';
 import { logger } from './utils/logger.js';
 
 async function bootstrap(): Promise<void> {
   await connectDatabase(env.MONGODB_URI);
+
+  try {
+    await ensureQdrantCollection();
+  } catch (error) {
+    logger.warn('Qdrant collection initialization deferred; check QDRANT_URL/API_KEY', {
+      error: error instanceof Error ? error.message : String(error)
+    });
+  }
+
+  // Recover any interrupted ingestions or pending deletions from a previous run
+  await recoverInterruptedIngestions().catch((err) =>
+    logger.warn('Startup ingestion recovery warning', {
+      error: err instanceof Error ? err.message : String(err)
+    })
+  );
+  await processPendingDeletionJobs().catch((err) =>
+    logger.warn('Startup deletion retry warning', {
+      error: err instanceof Error ? err.message : String(err)
+    })
+  );
+
+  // Periodic background sweep for partial deletion retries and stale stuck jobs
+  const recoveryTimer = setInterval(() => {
+    void processPendingDeletionJobs().catch(() => undefined);
+    void recoverInterruptedIngestions({}, { staleOnlyMs: env.INGESTION_RECOVERY_MS }).catch(
+      () => undefined
+    );
+  }, env.INGESTION_RECOVERY_MS);
+  recoveryTimer.unref();
 
   const app = createApp();
   app.listen(env.PORT, () => {

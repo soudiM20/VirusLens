@@ -1,3 +1,4 @@
+import { createCanvas } from '@napi-rs/canvas';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 
 export async function createMultiPageTestPdf(): Promise<Buffer> {
@@ -31,8 +32,7 @@ export async function createMultiPageTestPdf(): Promise<Buffer> {
   p3.drawText('$199', { x: 240, y: 690, size: 12, font });
   p3.drawText('50', { x: 430, y: 690, size: 12, font });
 
-  const bytes = await doc.save();
-  return Buffer.from(bytes);
+  return Buffer.from(await doc.save());
 }
 
 export async function createLongTestPdf(pageCount: number): Promise<Buffer> {
@@ -48,6 +48,45 @@ export async function createLongTestPdf(pageCount: number): Promise<Buffer> {
     );
   }
 
-  const bytes = await doc.save();
-  return Buffer.from(bytes);
+  return Buffer.from(await doc.save());
+}
+
+export async function createSinglePageTextPdf(title: string, body: string): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([600, 800]);
+  page.drawText(title, { x: 50, y: 740, size: 16, font });
+  page.drawText(body, { x: 50, y: 700, size: 12, font });
+  return Buffer.from(await doc.save());
+}
+
+/**
+ * Generates a PDF whose specified pages contain ONLY raster PNG images (zero selectable PDF text),
+ * simulating scanned pages alongside optional native-text pages.
+ */
+export async function createMixedScannedPdf(
+  pages: Array<{ kind: 'text' | 'scanned'; text: string }>
+): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+
+  for (const spec of pages) {
+    const page = doc.addPage([600, 800]);
+    if (spec.kind === 'text') {
+      page.drawText(spec.text, { x: 50, y: 740, size: 14, font });
+    } else {
+      const canvas = createCanvas(600, 200);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 600, 200);
+      ctx.fillStyle = '#000000';
+      ctx.font = 'bold 28px sans-serif';
+      ctx.fillText(spec.text, 30, 100);
+      const pngBuffer = canvas.toBuffer('image/png');
+      const pngImage = await doc.embedPng(pngBuffer);
+      page.drawImage(pngImage, { x: 40, y: 550, width: 520, height: 170 });
+    }
+  }
+
+  return Buffer.from(await doc.save());
 }
