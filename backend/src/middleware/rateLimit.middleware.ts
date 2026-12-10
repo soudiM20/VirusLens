@@ -28,3 +28,16 @@ export const apiRateLimiter = rateLimit({
     }
   }
 });
+
+export const chatRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: isTest ? 1000 : 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: {
+      code: 'RATE_LIMIT_EXCEEDED',
+      message: 'Too many chat questions. Please wait a moment and try again.'
+    }
+  }
+});

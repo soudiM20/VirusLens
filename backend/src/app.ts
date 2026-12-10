@@ -8,6 +8,7 @@ import { checkQdrantHealth } from './config/qdrant.js';
 import { errorHandler, notFoundHandler } from './middleware/error.middleware.js';
 import { apiRateLimiter } from './middleware/rateLimit.middleware.js';
 import authRoutes from './routes/auth.routes.js';
+import chatRoutes from './routes/chat.routes.js';
 import documentRoutes from './routes/document.routes.js';
 
 export function createApp() {
@@ -37,6 +38,7 @@ export function createApp() {
 
   app.use('/api/auth', authRoutes);
   app.use('/api/documents', documentRoutes);
+  app.use('/api/chats', chatRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
