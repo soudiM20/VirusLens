@@ -25,7 +25,9 @@ const envSchema = z.object({
   OPENAI_CHAT_MODEL: z.string().default('gpt-4o-mini'),
   MAX_FILE_SIZE_MB: z.coerce.number().positive().default(25),
   MAX_OCR_PAGES: z.coerce.number().int().positive().default(30),
-  UPLOAD_DIR: z.string().default('./uploads')
+  UPLOAD_DIR: z.string().default('./uploads'),
+  CHUNK_SIZE: z.coerce.number().int().min(100).max(8000).default(1200),
+  CHUNK_OVERLAP: z.coerce.number().int().min(0).max(2000).default(200)
 });
 
 export type Env = z.infer<typeof envSchema>;
