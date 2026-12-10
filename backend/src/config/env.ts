@@ -1,0 +1,55 @@
+import dotenv from 'dotenv';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Load .env from backend/ or monorepo root if present
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().positive().default(5000),
+  FRONTEND_URL: z.string().url().default('http://localhost:3000'),
+  JWT_SECRET: z.string().min(16, 'JWT_SECRET must be at least 16 characters'),
+  JWT_EXPIRES_IN: z.string().default('7d'),
+  MONGODB_URI: z.string().min(1, 'MONGODB_URI is required'),
+  QDRANT_URL: z.string().url().default('http://localhost:6333'),
+  QDRANT_API_KEY: z.string().optional().default(''),
+  QDRANT_COLLECTION: z.string().default('virallens_chunks'),
+  OPENAI_API_KEY: z.string().optional().default(''),
+  OPENAI_EMBEDDING_MODEL: z.string().default('text-embedding-3-small'),
+  OPENAI_CHAT_MODEL: z.string().default('gpt-4o-mini'),
+  MAX_FILE_SIZE_MB: z.coerce.number().positive().default(25),
+  MAX_OCR_PAGES: z.coerce.number().int().positive().default(30),
+  UPLOAD_DIR: z.string().default('./uploads')
+});
+
+export type Env = z.infer<typeof envSchema>;
+
+function loadEnv(): Env {
+  const isTest = process.env.NODE_ENV === 'test';
+  const raw = {
+    ...process.env,
+    JWT_SECRET:
+      process.env.JWT_SECRET ??
+      (isTest ? 'test-only-jwt-secret-key-minimum-32-chars' : undefined),
+    MONGODB_URI:
+      process.env.MONGODB_URI ??
+      (isTest ? 'mongodb://127.0.0.1:27017/virallens_test' : undefined)
+  };
+
+  const parsed = envSchema.safeParse(raw);
+  if (!parsed.success) {
+    const formatted = parsed.error.issues
+      .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+      .join('; ');
+    throw new Error(`Invalid environment configuration: ${formatted}`);
+  }
+  return parsed.data;
+}
+
+export const env = loadEnv();
