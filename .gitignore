@@ -16,11 +16,13 @@ out/
 .env.test.local
 .env.production.local
 
-# Uploaded user files & logs
+# Uploaded user files & logs & OCR traineddata
 backend/uploads/
 uploads/
 logs/
 *.log
+*.traineddata
+*.tsbuildinfo
 
 # OS & Editor
 .DS_Store

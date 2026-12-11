@@ -5,10 +5,13 @@
   "description": "ViralLens — Chat With Your Documents (Multi-tenant RAG SaaS)",
   "scripts": {
     "install:all": "npm install && npm --prefix backend install && npm --prefix frontend install",
+    "predev": "node scripts/preflight.mjs dev",
     "dev": "concurrently -n \"API,WEB\" -c \"cyan,magenta\" \"npm --prefix backend run dev\" \"npm --prefix frontend run dev\"",
     "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "prestart": "node scripts/preflight.mjs start",
     "start": "concurrently -n \"API,WEB\" -c \"cyan,magenta\" \"npm --prefix backend run start\" \"npm --prefix frontend run start\"",
-    "test": "npm --prefix backend test"
+    "typecheck": "npm --prefix backend run typecheck && npm --prefix frontend run typecheck",
+    "test": "npm --prefix backend test && npm --prefix frontend test"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

@@ -7,8 +7,8 @@ import { loginSchema, registerSchema } from '../validators/auth.validator.js';
 function setAuthCookie(res: Response, token: string): void {
   res.cookie(AUTH_COOKIE_NAME, token, {
     httpOnly: true,
-    secure: env.NODE_ENV === 'production',
-    sameSite: 'lax',
+    secure: env.NODE_ENV === 'production' || env.COOKIE_SAME_SITE === 'none',
+    sameSite: env.COOKIE_SAME_SITE,
     maxAge: 7 * 24 * 60 * 60 * 1000,
     path: '/'
   });
@@ -39,8 +39,8 @@ export async function login(req: Request, res: Response, next: NextFunction): Pr
 export function logout(_req: Request, res: Response): void {
   res.clearCookie(AUTH_COOKIE_NAME, {
     httpOnly: true,
-    secure: env.NODE_ENV === 'production',
-    sameSite: 'lax',
+    secure: env.NODE_ENV === 'production' || env.COOKIE_SAME_SITE === 'none',
+    sameSite: env.COOKIE_SAME_SITE,
     path: '/'
   });
   res.status(200).json({ message: 'Logged out successfully' });

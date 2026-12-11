@@ -6,7 +6,8 @@ import {
   MessageSquareText,
   PanelLeft,
   Send,
-  Upload
+  Upload,
+  X
 } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
@@ -74,6 +75,15 @@ function ChatWorkspaceInner() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, isSending]);
 
+  useEffect(() => {
+    if (!mobileChatsOpen) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileChatsOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileChatsOpen]);
+
   async function handleSubmit(e?: FormEvent) {
     e?.preventDefault();
     if (!question.trim() || isSending) return;
@@ -121,23 +131,38 @@ function ChatWorkspaceInner() {
             onClick={() => setMobileChatsOpen(false)}
             aria-hidden="true"
           />
-          <div className="relative z-10 h-full w-72 bg-white shadow-xl">
-            <ChatSidebar
-              chats={chats}
-              activeChatId={activeChat?.id ?? null}
-              isLoading={isLoadingList}
-              onSelect={(id) => {
-                setMobileChatsOpen(false);
-                setActiveCitation(null);
-                void selectChat(id);
-              }}
-              onNewChat={() => {
-                setMobileChatsOpen(false);
-                setActiveCitation(null);
-                void createNewChat(selectedDocIds);
-              }}
-              onDelete={(id) => void deleteChat(id)}
-            />
+          <div className="relative z-10 flex h-full w-72 flex-col bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+              <span className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
+                Conversations
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileChatsOpen(false)}
+                aria-label="Close conversations list"
+                className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1">
+              <ChatSidebar
+                chats={chats}
+                activeChatId={activeChat?.id ?? null}
+                isLoading={isLoadingList}
+                onSelect={(id) => {
+                  setMobileChatsOpen(false);
+                  setActiveCitation(null);
+                  void selectChat(id);
+                }}
+                onNewChat={() => {
+                  setMobileChatsOpen(false);
+                  setActiveCitation(null);
+                  void createNewChat(selectedDocIds);
+                }}
+                onDelete={(id) => void deleteChat(id)}
+              />
+            </div>
           </div>
         </div>
       )}
