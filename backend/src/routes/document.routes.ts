@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   deleteDocument,
   getDocument,
+  getDocumentFile,
   getDocumentVersions,
   listDocuments,
   replaceDocument,
@@ -19,6 +20,7 @@ router.post('/upload', uploadSinglePdf, uploadDocument);
 router.get('/', listDocuments);
 router.get('/:id', getDocument);
 router.get('/:id/versions', getDocumentVersions);
+router.get('/:id/file', getDocumentFile);
 router.post('/:id/replace', uploadSinglePdf, replaceDocument);
 router.post('/:id/retry', retryDocument);
 router.delete('/:id', deleteDocument);

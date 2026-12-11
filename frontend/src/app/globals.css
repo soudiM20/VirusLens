@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+}
+
+body {
+  background-color: #f8fafc;
+  color: #0f172a;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* Native <dialog> modal scroll containment (Modern Web Guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgb(15 23 42 / 0.45);
+  backdrop-filter: blur(2px);
+}
+
+/* Post-interaction form validation feedback */
+.vl-input:user-invalid {
+  border-color: #dc2626;
+}
+
+.vl-input:user-valid {
+  border-color: #059669;
+}
+
+/* Container-adaptive responsive document table */
+.vl-table-wrap {
+  container-type: inline-size;
+  overflow-x: auto;
+}
+
+@container (width < 640px) {
+  .vl-responsive-table,
+  .vl-responsive-table thead,
+  .vl-responsive-table tbody,
+  .vl-responsive-table tr,
+  .vl-responsive-table th,
+  .vl-responsive-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .vl-responsive-table thead {
+    display: none;
+  }
+
+  .vl-responsive-table tbody tr {
+    margin-bottom: 0.75rem;
+    border: 1px solid #e2e8f0;
+    border-radius: 0.75rem;
+    background: #ffffff;
+    padding: 0.875rem;
+  }
+
+  .vl-responsive-table td,
+  .vl-responsive-table th {
+    padding: 0.35rem 0;
+    border: 0;
+    text-align: left;
+  }
+
+  .vl-responsive-table td[data-label]::before {
+    content: attr(data-label) ": ";
+    font-weight: 500;
+    color: #64748b;
+  }
+}

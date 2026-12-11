@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { DocumentModel, type IDocument } from '../models/Document.js';
+import { DocumentModel, type IDocument, type ProcessingStage } from '../models/Document.js';
 import { DocumentVersion, type IDocumentVersion } from '../models/DocumentVersion.js';
 import { ApiError } from '../utils/ApiError.js';
 import { validateUploadedPdf } from '../utils/pdfValidation.js';
@@ -9,7 +9,7 @@ import {
   type DeletionResult
 } from './deletion.service.js';
 import { enqueueDocumentIngestion, type IngestionDeps } from './ingestion.service.js';
-import { deletePrivatePdf, savePrivatePdf } from './storage.service.js';
+import { deletePrivatePdf, readPrivatePdf, savePrivatePdf } from './storage.service.js';
 import { deleteVersionVectors } from './vector.service.js';
 
 export interface DocumentDto {
@@ -21,6 +21,7 @@ export interface DocumentDto {
   activeVersion: number | null;
   latestVersion: number;
   status: IDocument['status'];
+  processingStage: ProcessingStage;
   lastError: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -51,6 +52,7 @@ function toDocumentDto(doc: IDocument): DocumentDto {
     activeVersion: doc.activeVersion,
     latestVersion: doc.latestVersion,
     status: doc.status,
+    processingStage: doc.processingStage ?? null,
     lastError: doc.lastError,
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt
@@ -95,6 +97,7 @@ export async function uploadNewDocument(
       activeVersion: null,
       latestVersion: 1,
       status: 'pending',
+      processingStage: 'queued',
       lastError: null
     });
 
@@ -178,6 +181,7 @@ export async function replaceUserDocument(
     if (doc.activeVersion === null) {
       doc.status = 'pending';
     }
+    doc.processingStage = 'queued';
     doc.lastError = null;
     await doc.save();
 
@@ -243,6 +247,7 @@ export async function retryUserDocumentIngestion(
   if (doc.activeVersion === null) {
     doc.status = 'pending';
   }
+  doc.processingStage = 'queued';
   doc.lastError = null;
   await doc.save();
 
@@ -300,6 +305,40 @@ export async function getUserDocumentVersions(
   }).sort({ versionNumber: -1 });
 
   return versions.map(toVersionDto);
+}
+
+export async function getUserDocumentFile(
+  userId: string,
+  documentId: string,
+  requestedVersion?: number
+): Promise<{ buffer: Buffer; filename: string; mimeType: string }> {
+  const doc = await DocumentModel.findOne({
+    _id: documentId,
+    userId,
+    status: { $ne: 'deleting' }
+  }).lean();
+
+  if (!doc) {
+    throw new ApiError(404, 'Document not found', 'DOCUMENT_NOT_FOUND');
+  }
+
+  const targetVersion = requestedVersion ?? doc.activeVersion ?? doc.latestVersion;
+  const version = await DocumentVersion.findOne({
+    documentId: doc._id,
+    userId,
+    versionNumber: targetVersion
+  }).lean();
+
+  if (!version) {
+    throw new ApiError(404, 'Requested document version not found', 'VERSION_NOT_FOUND');
+  }
+
+  const buffer = await readPrivatePdf(version.storageRef);
+  return {
+    buffer,
+    filename: version.originalFilename,
+    mimeType: version.mimeType
+  };
 }
 
 export async function deleteUserDocument(

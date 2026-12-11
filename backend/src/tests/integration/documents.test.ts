@@ -205,6 +205,19 @@ describe('Document Management & Ingestion API (/api/documents)', () => {
       .get(`/api/documents/${docId}`)
       .set('Authorization', `Bearer ${aliceToken}`);
     expect(aliceGet.status).toBe(200);
+
+    // Owner can stream private PDF file; cross-user is rejected with 404
+    const aliceFile = await request(app)
+      .get(`/api/documents/${docId}/file`)
+      .set('Authorization', `Bearer ${aliceToken}`);
+    expect(aliceFile.status).toBe(200);
+    expect(aliceFile.headers['content-type']).toContain('application/pdf');
+    expect(Buffer.from(aliceFile.body).subarray(0, 5).toString('latin1')).toBe('%PDF-');
+
+    const bobFile = await request(app)
+      .get(`/api/documents/${docId}/file`)
+      .set('Authorization', `Bearer ${bobToken}`);
+    expect(bobFile.status).toBe(404);
   });
 
   it('deletes stored PDF file, DocumentVersion records, and Document metadata on DELETE', async () => {

@@ -1,7 +1,9 @@
 import type { NextFunction, Request, Response } from 'express';
+import { env } from '../config/env.js';
 import {
   deleteUserDocument,
   getUserDocumentById,
+  getUserDocumentFile,
   getUserDocumentVersions,
   listUserDocuments,
   replaceUserDocument,
@@ -93,6 +95,39 @@ export async function getDocumentVersions(
     const { id } = documentIdParamSchema.parse(req.params);
     const versions = await getUserDocumentVersions(userId, id);
     res.status(200).json({ versions });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getDocumentFile(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const userId = req.user!.id;
+    const { id } = documentIdParamSchema.parse(req.params);
+    const rawVersion = req.query.version;
+    let requestedVersion: number | undefined;
+    if (typeof rawVersion === 'string' && rawVersion.trim().length > 0) {
+      const parsed = Number(rawVersion);
+      if (Number.isInteger(parsed) && parsed >= 1) {
+        requestedVersion = parsed;
+      }
+    }
+
+    const { buffer, filename, mimeType } = await getUserDocumentFile(userId, id, requestedVersion);
+    const safeDispositionName = filename.replace(/[^a-zA-Z0-9._ -]/g, '_');
+
+    res.removeHeader('X-Frame-Options');
+    res.setHeader('Content-Type', mimeType || 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${safeDispositionName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Content-Security-Policy', `frame-ancestors 'self' ${env.FRONTEND_URL}`);
+    res.status(200).send(buffer);
   } catch (error) {
     next(error);
   }

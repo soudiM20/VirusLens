@@ -1,6 +1,13 @@
 import mongoose, { Document as MongooseDocument, Schema } from 'mongoose';
 
 export type DocumentStatus = 'pending' | 'processing' | 'ready' | 'failed' | 'deleting';
+export type ProcessingStage =
+  | 'queued'
+  | 'extracting'
+  | 'chunking'
+  | 'embedding'
+  | 'indexing'
+  | null;
 
 export interface IDocument extends MongooseDocument {
   _id: mongoose.Types.ObjectId;
@@ -12,6 +19,7 @@ export interface IDocument extends MongooseDocument {
   activeVersion: number | null;
   latestVersion: number;
   status: DocumentStatus;
+  processingStage: ProcessingStage;
   lastError: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -62,6 +70,11 @@ const documentSchema = new Schema<IDocument>(
       enum: ['pending', 'processing', 'ready', 'failed', 'deleting'],
       required: true,
       default: 'pending'
+    },
+    processingStage: {
+      type: String,
+      enum: ['queued', 'extracting', 'chunking', 'embedding', 'indexing', null],
+      default: null
     },
     lastError: {
       type: String,

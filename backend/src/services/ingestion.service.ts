@@ -58,13 +58,19 @@ export async function processDocumentVersion(
 
     if (doc.activeVersion === null) {
       doc.status = 'processing';
-      await doc.save();
     }
+    doc.processingStage = 'extracting';
+    await doc.save();
 
     const buffer = await readPrivatePdf(version.storageRef);
     const extraction = await extractPdfPages(buffer, {
       ocrSessionFactory: deps.ocrSessionFactory
     });
+
+    await DocumentModel.updateOne(
+      { _id: documentId, status: { $ne: 'deleting' } },
+      { $set: { processingStage: 'chunking' } }
+    );
 
     const chunks = chunkDocumentPages({
       userId,
@@ -81,11 +87,21 @@ export async function processDocumentVersion(
       );
     }
 
+    await DocumentModel.updateOne(
+      { _id: documentId, status: { $ne: 'deleting' } },
+      { $set: { processingStage: 'embedding' } }
+    );
+
     await ensureQdrantCollection(qdrantClient);
 
     const embeddings = await generateEmbeddings(
       chunks.map((chunk) => chunk.text),
       { client: embeddingClient }
+    );
+
+    await DocumentModel.updateOne(
+      { _id: documentId, status: { $ne: 'deleting' } },
+      { $set: { processingStage: 'indexing' } }
     );
 
     // Upsert new version vectors inactive first so cutover is atomic
@@ -147,6 +163,7 @@ export async function processDocumentVersion(
     latestDoc.mimeType = version.mimeType;
     latestDoc.fileSize = version.fileSize;
     latestDoc.status = 'ready';
+    latestDoc.processingStage = null;
     latestDoc.lastError = null;
     await latestDoc.save();
 
@@ -184,6 +201,7 @@ export async function processDocumentVersion(
       } else {
         latestDoc.status = 'ready';
       }
+      latestDoc.processingStage = null;
       latestDoc.lastError = message;
       await latestDoc.save();
     }
