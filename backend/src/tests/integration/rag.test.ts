@@ -23,7 +23,7 @@ import {
   deterministicMockVector,
   InMemoryQdrantMock
 } from '../helpers/mockClients.js';
-import { createSinglePageTextPdf } from '../helpers/pdfFixtures.js';
+import { createMultiPageTestPdf, createSinglePageTextPdf } from '../helpers/pdfFixtures.js';
 
 function createKeywordEmbeddingClient(): EmbeddingClientLike {
   const topics = ['refund', 'warranty', 'pricing', 'security', 'enterprise', 'injection'];
@@ -591,5 +591,57 @@ describe('RAG Pipeline & Chat History API (/api/chats)', () => {
       .get(`/api/chats/${chatId}`)
       .set('Authorization', `Bearer ${token}`);
     expect(afterGet.status).toBe(404);
+  });
+
+  it('retrieves table-heavy PDF rows with exact page citations and supports follow-up turns', async () => {
+    const { token } = await registerUser('rag-table@example.com');
+    const tablePdf = await createMultiPageTestPdf();
+    const uploadRes = await request(app)
+      .post('/api/documents/upload')
+      .set('Authorization', `Bearer ${token}`)
+      .attach('file', tablePdf, { filename: 'MultiPage_Table.pdf', contentType: 'application/pdf' });
+    expect(uploadRes.status).toBe(202);
+    await waitForAllIngestions();
+
+    const chatId = await createChatSession(token);
+    setChatClientForTesting(
+      createMockChatClient(({ userPrompt }) => {
+        if (userPrompt.includes('Enterprise | $199 | 50')) {
+          return JSON.stringify({
+            answered: true,
+            answer: 'Enterprise costs $199 per month for 50 seats [C1].',
+            citedIds: ['C1']
+          });
+        }
+        return JSON.stringify({
+          answered: true,
+          answer: 'Uploaded contracts remain private [C1].',
+          citedIds: ['C1']
+        });
+      })
+    );
+
+    const turn1 = await request(app)
+      .post(`/api/chats/${chatId}/messages`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ question: 'What is the enterprise pricing?' });
+    expect(turn1.status).toBe(201);
+    expect(turn1.body.assistantMessage.content).toContain('$199');
+    expect(turn1.body.assistantMessage.citations[0]).toMatchObject({
+      documentName: 'MultiPage_Table.pdf',
+      pageNumber: 3
+    });
+
+    const turn2 = await request(app)
+      .post(`/api/chats/${chatId}/messages`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ question: 'What is the security policy?' });
+    expect(turn2.status).toBe(201);
+
+    const history = await request(app)
+      .get(`/api/chats/${chatId}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(history.status).toBe(200);
+    expect(history.body.messages).toHaveLength(4);
   });
 });
