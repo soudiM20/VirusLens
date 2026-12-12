@@ -1,6 +1,5 @@
 import OpenAI from 'openai';
 import { env } from '../config/env.js';
-import type { QdrantClientLike } from '../config/qdrant.js';
 import type { IVerifiedCitation } from '../models/ChatMessage.js';
 import { ApiError } from '../utils/ApiError.js';
 import { logger } from '../utils/logger.js';
@@ -8,6 +7,7 @@ import type { EmbeddingClientLike } from './embedding.service.js';
 import { parseLlmRagJson, verifyAndAttachCitations } from './ragCitation.service.js';
 import { buildRagPrompt } from './ragPrompt.service.js';
 import { retrieveRelevantEvidence } from './ragRetrieval.service.js';
+import type { VectorSearchRunner } from './vector.service.js';
 
 export interface ChatCompletionClientLike {
   chat: {
@@ -55,7 +55,7 @@ export interface AskRagInput {
   explicitDocumentIds?: string[];
   fallbackDocumentIds?: string[];
   embeddingClient?: EmbeddingClientLike;
-  qdrantClient?: QdrantClientLike;
+  vectorSearchRunner?: VectorSearchRunner;
   chatClient?: ChatCompletionClientLike;
 }
 
@@ -77,7 +77,7 @@ export async function answerQuestionWithRag(input: AskRagInput): Promise<AskRagR
     explicitDocumentIds: input.explicitDocumentIds,
     fallbackDocumentIds: input.fallbackDocumentIds,
     embeddingClient: input.embeddingClient,
-    qdrantClient: input.qdrantClient
+    vectorSearchRunner: input.vectorSearchRunner
   });
 
   if (retrieval.readyDocumentIds.length === 0) {

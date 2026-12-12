@@ -1,4 +1,3 @@
-import { ensureQdrantCollection, getQdrantClient, type QdrantClientLike } from '../config/qdrant.js';
 import { DocumentModel } from '../models/Document.js';
 import { DocumentVersion } from '../models/DocumentVersion.js';
 import { ApiError } from '../utils/ApiError.js';
@@ -20,7 +19,6 @@ import {
 
 export interface IngestionDeps {
   embeddingClient?: EmbeddingClientLike;
-  qdrantClient?: QdrantClientLike;
   ocrSessionFactory?: OcrSessionFactory;
 }
 
@@ -47,7 +45,6 @@ export async function processDocumentVersion(
   }
 
   const userId = doc.userId.toString();
-  const qdrantClient = deps.qdrantClient ?? getQdrantClient();
   const embeddingClient = deps.embeddingClient ?? getOpenAIClient();
   const previousActiveVersion = doc.activeVersion;
 
@@ -92,8 +89,6 @@ export async function processDocumentVersion(
       { $set: { processingStage: 'embedding' } }
     );
 
-    await ensureQdrantCollection(qdrantClient);
-
     const embeddings = await generateEmbeddings(
       chunks.map((chunk) => chunk.text),
       { client: embeddingClient }
@@ -109,8 +104,7 @@ export async function processDocumentVersion(
       chunks,
       documentName: version.originalFilename,
       embeddings,
-      isActiveVersion: false,
-      client: qdrantClient
+      isActiveVersion: false
     });
 
     // Re-check that the document was not deleted while processing ran
@@ -119,19 +113,17 @@ export async function processDocumentVersion(
       await deleteVersionVectors({
         userId,
         documentId,
-        documentVersion: version.versionNumber,
-        client: qdrantClient
+        documentVersion: version.versionNumber
       }).catch(() => undefined);
       return null;
     }
 
-    // Activate new version vectors in Qdrant
+    // Activate new version vectors in MongoDB
     await setVersionActiveState({
       userId,
       documentId,
       documentVersion: version.versionNumber,
-      isActiveVersion: true,
-      client: qdrantClient
+      isActiveVersion: true
     });
 
     // Clean up obsolete previous active version vectors after new version is live
@@ -139,8 +131,7 @@ export async function processDocumentVersion(
       await deleteVersionVectors({
         userId,
         documentId,
-        documentVersion: previousActiveVersion,
-        client: qdrantClient
+        documentVersion: previousActiveVersion
       });
 
       await DocumentVersion.updateOne(
@@ -184,8 +175,7 @@ export async function processDocumentVersion(
     await deleteVersionVectors({
       userId,
       documentId,
-      documentVersion: versionNumber,
-      client: qdrantClient
+      documentVersion: versionNumber
     }).catch(() => undefined);
 
     await DocumentVersion.updateOne(
@@ -273,12 +263,10 @@ export async function recoverInterruptedIngestions(
       continue;
     }
 
-    const qdrantClient = deps.qdrantClient ?? getQdrantClient();
     await deleteVersionVectors({
       userId: version.userId.toString(),
       documentId: docId,
-      documentVersion: version.versionNumber,
-      client: qdrantClient
+      documentVersion: version.versionNumber
     }).catch(() => undefined);
 
     enqueueDocumentIngestion(docId, version.versionNumber, deps);

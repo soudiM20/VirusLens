@@ -186,7 +186,7 @@ export default function LandingPage() {
                   Verifiable Hard Deletion
                 </h3>
                 <p className="mt-1.5 text-sm text-slate-600">
-                  Deleting a file removes it from disk, MongoDB, and Qdrant vectors with automatic retry sync.
+                  Deleting a file removes it from disk, MongoDB metadata, and vector chunks with automatic retry sync.
                 </p>
               </div>
             </div>
@@ -248,7 +248,7 @@ export default function LandingPage() {
                   Your documents stay yours. Untrusted text stays sandboxed.
                 </h2>
                 <p className="mt-3 text-sm leading-relaxed text-slate-300">
-                  Every API endpoint and Qdrant vector search enforces authenticated user ownership
+                  Every API endpoint and MongoDB Atlas Vector Search query enforces authenticated user ownership
                   on the backend. Retrieved PDF passages are delimited as untrusted data to defend
                   against prompt-injection instructions hidden inside third-party documents.
                 </p>
@@ -270,7 +270,7 @@ export default function LandingPage() {
       <footer className="border-t border-slate-200 bg-white py-8">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-4 text-xs text-slate-500 sm:flex-row sm:px-6">
           <Logo />
-          <p>ViralLens — Private, grounded document Q&amp;A built with TypeScript, Next.js, Express, MongoDB &amp; Qdrant.</p>
+          <p>ViralLens — Private, grounded document Q&amp;A built with TypeScript, Next.js, Express &amp; MongoDB Atlas Vector Search.</p>
         </div>
       </footer>
     </div>

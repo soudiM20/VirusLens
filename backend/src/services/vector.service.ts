@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import type { PipelineStage } from 'mongoose';
 import { env } from '../config/env.js';
-import { getQdrantClient, type QdrantClientLike } from '../config/qdrant.js';
+import { VECTOR_FIELD_PATH, VECTOR_INDEX_NAME } from '../config/vectorIndex.js';
+import { DocumentChunkModel } from '../models/DocumentChunk.js';
 import { ApiError } from '../utils/ApiError.js';
 import type { DocumentChunk } from './chunking.service.js';
 
@@ -17,7 +19,6 @@ export interface VectorChunkPayload {
   chunkIndex: number;
   hasTable: boolean;
   text: string;
-  [key: string]: unknown;
 }
 
 export interface VectorSearchHit {
@@ -26,14 +27,29 @@ export interface VectorSearchHit {
   payload: VectorChunkPayload;
 }
 
+export interface VectorSearchAggregateRow extends VectorChunkPayload {
+  pointId: string;
+  score: number;
+}
+
+export type VectorSearchRunner = (
+  pipeline: PipelineStage[]
+) => Promise<VectorSearchAggregateRow[]>;
+
 export interface SearchUserVectorsInput {
   userId: string;
   queryVector: number[];
   documentIds?: string[];
   limit?: number;
   scoreThreshold?: number;
-  client?: QdrantClientLike;
-  collectionName?: string;
+  indexName?: string;
+  vectorSearchRunner?: VectorSearchRunner;
+}
+
+let testVectorSearchRunner: VectorSearchRunner | null = null;
+
+export function setVectorSearchRunnerForTesting(runner: VectorSearchRunner | null): void {
+  testVectorSearchRunner = runner;
 }
 
 function uuidToBytes(uuid: string): Buffer {
@@ -74,10 +90,107 @@ export function buildDeterministicPointId(
   return bytesToUuid(bytes);
 }
 
-function wrapQdrantError(action: string, error: unknown): ApiError {
+function wrapVectorError(action: string, error: unknown): ApiError {
   if (error instanceof ApiError) return error;
-  const message = error instanceof Error ? error.message : 'Qdrant request failed';
-  return new ApiError(503, `Qdrant ${action} failed: ${message}`, 'QDRANT_ERROR');
+  const message = error instanceof Error ? error.message : 'MongoDB vector operation failed';
+  return new ApiError(503, `Vector store ${action} failed: ${message}`, 'VECTOR_STORE_ERROR');
+}
+
+function isUnsupportedVectorSearchStageError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const msg = error.message.toLowerCase();
+  return (
+    msg.includes('unrecognized pipeline stage name') ||
+    msg.includes('$vectorsearch') ||
+    msg.includes('atlas search') ||
+    msg.includes('not supported')
+  );
+}
+
+function cosineSimilarity(a: number[], b: number[]): number {
+  const len = Math.min(a.length, b.length);
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < len; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  return denom === 0 ? 0 : dot / denom;
+}
+
+export function buildVectorSearchPipeline(params: {
+  userId: string;
+  queryVector: number[];
+  documentIds?: string[];
+  limit: number;
+  scoreThreshold?: number;
+  indexName?: string;
+}): PipelineStage[] {
+  const {
+    userId,
+    queryVector,
+    documentIds,
+    limit,
+    scoreThreshold,
+    indexName = VECTOR_INDEX_NAME
+  } = params;
+
+  const filter: Record<string, unknown> = {
+    userId: params.userId,
+    isActiveVersion: true
+  };
+
+  if (documentIds && documentIds.length > 0) {
+    filter.documentId = { $in: documentIds };
+  }
+
+  const pipeline: PipelineStage[] = [
+    {
+      $vectorSearch: {
+        index: indexName,
+        path: VECTOR_FIELD_PATH,
+        queryVector,
+        numCandidates: Math.min(10000, Math.max(limit * 10, 50)),
+        limit,
+        filter
+      }
+    } as unknown as PipelineStage,
+    {
+      $addFields: {
+        score: { $meta: 'vectorSearchScore' }
+      }
+    }
+  ];
+
+  if (scoreThreshold !== undefined) {
+    pipeline.push({
+      $match: {
+        score: { $gte: scoreThreshold }
+      }
+    });
+  }
+
+  pipeline.push({
+    $project: {
+      _id: 0,
+      pointId: 1,
+      userId: 1,
+      documentId: 1,
+      documentName: 1,
+      documentVersion: 1,
+      isActiveVersion: 1,
+      pageNumber: 1,
+      chunkIndex: 1,
+      hasTable: 1,
+      text: 1,
+      score: 1
+    }
+  });
+
+  return pipeline;
 }
 
 export async function upsertDocumentVectors(params: {
@@ -86,23 +199,13 @@ export async function upsertDocumentVectors(params: {
   embeddings: number[][];
   isActiveVersion: boolean;
   batchSize?: number;
-  client?: QdrantClientLike;
-  collectionName?: string;
 }): Promise<string[]> {
-  const {
-    chunks,
-    documentName,
-    embeddings,
-    isActiveVersion,
-    batchSize = 100,
-    client = getQdrantClient(),
-    collectionName = env.QDRANT_COLLECTION
-  } = params;
+  const { chunks, documentName, embeddings, isActiveVersion, batchSize = 100 } = params;
 
   if (chunks.length !== embeddings.length) {
     throw new ApiError(
       500,
-      'Chunk count and embedding count must match before Qdrant upsert',
+      'Chunk count and embedding count must match before vector upsert',
       'VECTOR_UPSERT_MISMATCH'
     );
   }
@@ -111,45 +214,59 @@ export async function upsertDocumentVectors(params: {
     return [];
   }
 
+  const expectedDimensions = env.EMBEDDING_DIMENSIONS;
+  for (const vec of embeddings) {
+    if (!Array.isArray(vec) || vec.length !== expectedDimensions) {
+      throw new ApiError(
+        500,
+        `Vector dimension mismatch: expected ${expectedDimensions}, received ${vec?.length ?? 0}`,
+        'VECTOR_DIMENSION_MISMATCH'
+      );
+    }
+  }
+
   const pointIds: string[] = [];
 
   try {
     for (let i = 0; i < chunks.length; i += batchSize) {
       const slice = chunks.slice(i, i + batchSize);
-      const points = slice.map((chunk, offset) => {
-        const id = buildDeterministicPointId(
+      const ops = slice.map((chunk, offset) => {
+        const pointId = buildDeterministicPointId(
           chunk.documentId,
           chunk.documentVersion,
           chunk.chunkIndex
         );
-        pointIds.push(id);
-        const payload: VectorChunkPayload = {
-          userId: chunk.userId,
-          documentId: chunk.documentId,
-          documentName,
-          documentVersion: chunk.documentVersion,
-          isActiveVersion,
-          pageNumber: chunk.pageNumber,
-          chunkIndex: chunk.chunkIndex,
-          hasTable: chunk.hasTable,
-          text: chunk.text
-        };
+        pointIds.push(pointId);
+
         return {
-          id,
-          vector: embeddings[i + offset],
-          payload
+          updateOne: {
+            filter: { pointId },
+            update: {
+              $set: {
+                pointId,
+                userId: chunk.userId,
+                documentId: chunk.documentId,
+                documentName,
+                documentVersion: chunk.documentVersion,
+                isActiveVersion,
+                pageNumber: chunk.pageNumber,
+                chunkIndex: chunk.chunkIndex,
+                hasTable: chunk.hasTable,
+                text: chunk.text,
+                embedding: embeddings[i + offset]
+              }
+            },
+            upsert: true
+          }
         };
       });
 
-      await client.upsert(collectionName, {
-        wait: true,
-        points
-      });
+      await DocumentChunkModel.bulkWrite(ops, { ordered: false });
     }
 
     return pointIds;
   } catch (error) {
-    throw wrapQdrantError('upsert', error);
+    throw wrapVectorError('upsert', error);
   }
 }
 
@@ -158,32 +275,16 @@ export async function setVersionActiveState(params: {
   documentId: string;
   documentVersion: number;
   isActiveVersion: boolean;
-  client?: QdrantClientLike;
-  collectionName?: string;
 }): Promise<void> {
-  const {
-    userId,
-    documentId,
-    documentVersion,
-    isActiveVersion,
-    client = getQdrantClient(),
-    collectionName = env.QDRANT_COLLECTION
-  } = params;
+  const { userId, documentId, documentVersion, isActiveVersion } = params;
 
   try {
-    await client.setPayload(collectionName, {
-      wait: true,
-      payload: { isActiveVersion },
-      filter: {
-        must: [
-          { key: 'userId', match: { value: userId } },
-          { key: 'documentId', match: { value: documentId } },
-          { key: 'documentVersion', match: { value: documentVersion } }
-        ]
-      }
-    });
+    await DocumentChunkModel.updateMany(
+      { userId, documentId, documentVersion },
+      { $set: { isActiveVersion } }
+    );
   } catch (error) {
-    throw wrapQdrantError('setVersionActiveState', error);
+    throw wrapVectorError('setVersionActiveState', error);
   }
 }
 
@@ -191,30 +292,13 @@ export async function deleteVersionVectors(params: {
   userId: string;
   documentId: string;
   documentVersion: number;
-  client?: QdrantClientLike;
-  collectionName?: string;
 }): Promise<void> {
-  const {
-    userId,
-    documentId,
-    documentVersion,
-    client = getQdrantClient(),
-    collectionName = env.QDRANT_COLLECTION
-  } = params;
+  const { userId, documentId, documentVersion } = params;
 
   try {
-    await client.delete(collectionName, {
-      wait: true,
-      filter: {
-        must: [
-          { key: 'userId', match: { value: userId } },
-          { key: 'documentId', match: { value: documentId } },
-          { key: 'documentVersion', match: { value: documentVersion } }
-        ]
-      }
-    });
+    await DocumentChunkModel.deleteMany({ userId, documentId, documentVersion });
   } catch (error) {
-    throw wrapQdrantError('deleteVersionVectors', error);
+    throw wrapVectorError('deleteVersionVectors', error);
   }
 }
 
@@ -222,76 +306,89 @@ export async function countDocumentVectors(params: {
   userId: string;
   documentId: string;
   documentVersion?: number;
-  client?: QdrantClientLike;
-  collectionName?: string;
 }): Promise<number> {
-  const {
-    userId,
-    documentId,
-    documentVersion,
-    client = getQdrantClient(),
-    collectionName = env.QDRANT_COLLECTION
-  } = params;
+  const { userId, documentId, documentVersion } = params;
 
-  const must: Array<{ key: string; match: { value: string | number } }> = [
-    { key: 'userId', match: { value: userId } },
-    { key: 'documentId', match: { value: documentId } }
-  ];
+  const filter: Record<string, unknown> = {
+    userId,
+    documentId
+  };
   if (documentVersion !== undefined) {
-    must.push({ key: 'documentVersion', match: { value: documentVersion } });
+    filter.documentVersion = documentVersion;
   }
 
   try {
-    const result = await client.count(collectionName, {
-      exact: true,
-      filter: { must }
-    });
-    return result.count;
+    return await DocumentChunkModel.countDocuments(filter);
   } catch (error) {
-    throw wrapQdrantError('countDocumentVectors', error);
+    throw wrapVectorError('countDocumentVectors', error);
   }
 }
 
 export async function deleteDocumentVectors(params: {
   userId: string;
   documentId: string;
-  client?: QdrantClientLike;
-  collectionName?: string;
 }): Promise<void> {
-  const {
-    userId,
-    documentId,
-    client = getQdrantClient(),
-    collectionName = env.QDRANT_COLLECTION
-  } = params;
+  const { userId, documentId } = params;
 
   try {
-    await client.delete(collectionName, {
-      wait: true,
-      filter: {
-        must: [
-          { key: 'userId', match: { value: userId } },
-          { key: 'documentId', match: { value: documentId } }
-        ]
-      }
-    });
+    await DocumentChunkModel.deleteMany({ userId, documentId });
 
-    const remaining = await countDocumentVectors({
-      userId,
-      documentId,
-      client,
-      collectionName
-    });
+    const remaining = await countDocumentVectors({ userId, documentId });
     if (remaining > 0) {
       throw new ApiError(
         500,
         `Orphaned vectors remained after deletion (${remaining})`,
-        'QDRANT_DELETE_INCOMPLETE'
+        'VECTOR_DELETE_INCOMPLETE'
       );
     }
   } catch (error) {
-    throw wrapQdrantError('deleteDocumentVectors', error);
+    throw wrapVectorError('deleteDocumentVectors', error);
   }
+}
+
+async function searchInMemoryMongoForTest(params: {
+  userId: string;
+  queryVector: number[];
+  documentIds?: string[];
+  limit: number;
+  scoreThreshold?: number;
+}): Promise<VectorSearchAggregateRow[]> {
+  const filter: Record<string, unknown> = {
+    userId: params.userId,
+    isActiveVersion: true
+  };
+  if (params.documentIds && params.documentIds.length > 0) {
+    filter.documentId = { $in: params.documentIds };
+  }
+
+  const docs = await DocumentChunkModel.find(filter).lean();
+
+  const scored = docs
+    .map((doc) => {
+      // Atlas cosine vectorSearchScore maps [-1, 1] to (1 + cosine) / 2
+      const cosine = cosineSimilarity(params.queryVector, doc.embedding);
+      const score = (1 + cosine) / 2;
+      return {
+        pointId: doc.pointId,
+        userId: doc.userId,
+        documentId: doc.documentId,
+        documentName: doc.documentName,
+        documentVersion: doc.documentVersion,
+        isActiveVersion: doc.isActiveVersion,
+        pageNumber: doc.pageNumber,
+        chunkIndex: doc.chunkIndex,
+        hasTable: doc.hasTable,
+        text: doc.text,
+        score
+      };
+    })
+    .filter((row) =>
+      params.scoreThreshold !== undefined ? row.score >= params.scoreThreshold : true
+    )
+    .sort((a, b) => b.score - a.score)
+    .slice(0, params.limit);
+
+  return scored;
 }
 
 export async function searchActiveUserVectors(
@@ -303,40 +400,80 @@ export async function searchActiveUserVectors(
     documentIds,
     limit = 8,
     scoreThreshold,
-    client = getQdrantClient(),
-    collectionName = env.QDRANT_COLLECTION
+    indexName = VECTOR_INDEX_NAME,
+    vectorSearchRunner
   } = input;
 
   if (!userId) {
     throw new ApiError(400, 'userId is required for vector search', 'USER_ID_REQUIRED');
   }
 
-  const must: Array<Record<string, unknown>> = [
-    { key: 'userId', match: { value: userId } },
-    { key: 'isActiveVersion', match: { value: true } }
-  ];
-
-  if (documentIds && documentIds.length > 0) {
-    must.push({ key: 'documentId', match: { any: documentIds } });
+  const expectedDimensions = env.EMBEDDING_DIMENSIONS;
+  if (
+    !Array.isArray(queryVector) ||
+    queryVector.length !== expectedDimensions ||
+    queryVector.some((v) => !Number.isFinite(v))
+  ) {
+    throw new ApiError(
+      500,
+      `Query vector dimension mismatch: expected ${expectedDimensions}, received ${Array.isArray(queryVector) ? queryVector.length : 0}`,
+      'VECTOR_DIMENSION_MISMATCH'
+    );
   }
 
-  try {
-    const result = await client.query(collectionName, {
-      query: queryVector,
-      filter: { must } as never,
-      limit,
-      ...(scoreThreshold !== undefined ? { score_threshold: scoreThreshold } : {}),
-      with_payload: true
-    });
+  const pipeline = buildVectorSearchPipeline({
+    userId,
+    queryVector,
+    documentIds,
+    limit,
+    scoreThreshold,
+    indexName
+  });
 
-    return result.points
-      .filter((pt) => pt.payload !== null && pt.payload !== undefined)
-      .map((pt) => ({
-        pointId: String(pt.id),
-        score: pt.score,
-        payload: pt.payload as VectorChunkPayload
-      }));
+  const activeRunner = vectorSearchRunner ?? testVectorSearchRunner;
+
+  try {
+    let rows: VectorSearchAggregateRow[];
+
+    if (activeRunner) {
+      rows = await activeRunner(pipeline);
+    } else {
+      try {
+        rows = await DocumentChunkModel.aggregate<VectorSearchAggregateRow>(pipeline);
+      } catch (aggError) {
+        if (
+          process.env.NODE_ENV === 'test' &&
+          isUnsupportedVectorSearchStageError(aggError)
+        ) {
+          rows = await searchInMemoryMongoForTest({
+            userId,
+            queryVector,
+            documentIds,
+            limit,
+            scoreThreshold
+          });
+        } else {
+          throw aggError;
+        }
+      }
+    }
+
+    return rows.map((row) => ({
+      pointId: String(row.pointId),
+      score: row.score,
+      payload: {
+        userId: row.userId,
+        documentId: row.documentId,
+        documentName: row.documentName,
+        documentVersion: row.documentVersion,
+        isActiveVersion: row.isActiveVersion,
+        pageNumber: row.pageNumber,
+        chunkIndex: row.chunkIndex,
+        hasTable: row.hasTable,
+        text: row.text
+      }
+    }));
   } catch (error) {
-    throw wrapQdrantError('query', error);
+    throw wrapVectorError('query', error);
   }
 }

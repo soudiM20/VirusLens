@@ -6,8 +6,8 @@ import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../app.js';
 import { connectDatabase, disconnectDatabase } from '../../config/db.js';
-import { ensureQdrantCollection, setQdrantClientForTesting } from '../../config/qdrant.js';
 import { DocumentModel } from '../../models/Document.js';
+import { DocumentChunkModel } from '../../models/DocumentChunk.js';
 import { DocumentVersion } from '../../models/DocumentVersion.js';
 import { User } from '../../models/User.js';
 import { setOpenAIClientForTesting } from '../../services/embedding.service.js';
@@ -17,17 +17,12 @@ import {
 } from '../../services/ingestion.service.js';
 import { savePrivatePdf } from '../../services/storage.service.js';
 import { upsertDocumentVectors } from '../../services/vector.service.js';
-import {
-  createMockEmbeddingClient,
-  deterministicMockVector,
-  InMemoryQdrantMock
-} from '../helpers/mockClients.js';
+import { createMockEmbeddingClient, deterministicMockVector } from '../helpers/mockClients.js';
 import { createSinglePageTextPdf } from '../helpers/pdfFixtures.js';
 
 describe('Background Ingestion Recovery & Safe Retry', () => {
   let mongoServer: MongoMemoryServer;
   let tempUploadDir: string;
-  const qdrantMock = new InMemoryQdrantMock();
   const app = createApp();
 
   beforeAll(async () => {
@@ -36,12 +31,11 @@ describe('Background Ingestion Recovery & Safe Retry', () => {
     tempUploadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'virallens-rec-'));
     process.env.UPLOAD_DIR = tempUploadDir;
     setOpenAIClientForTesting(createMockEmbeddingClient());
-    setQdrantClientForTesting(qdrantMock.client);
   });
 
   beforeEach(async () => {
     await waitForAllIngestions();
-    qdrantMock.resetPoints();
+    await DocumentChunkModel.deleteMany({});
     await DocumentVersion.deleteMany({});
     await DocumentModel.deleteMany({});
     await User.deleteMany({});
@@ -50,7 +44,6 @@ describe('Background Ingestion Recovery & Safe Retry', () => {
   afterAll(async () => {
     await waitForAllIngestions();
     setOpenAIClientForTesting(null);
-    setQdrantClientForTesting(null);
     await disconnectDatabase();
     await mongoServer.stop();
     await fs.rm(tempUploadDir, { recursive: true, force: true });
@@ -91,7 +84,6 @@ describe('Background Ingestion Recovery & Safe Retry', () => {
     });
 
     // Seed an orphaned partial vector from the crashed attempt
-    await ensureQdrantCollection(qdrantMock.client);
     await upsertDocumentVectors({
       chunks: [
         {
@@ -106,14 +98,12 @@ describe('Background Ingestion Recovery & Safe Retry', () => {
       ],
       documentName: 'crashed.pdf',
       embeddings: [deterministicMockVector('stale')],
-      isActiveVersion: false,
-      client: qdrantMock.client
+      isActiveVersion: false
     });
-    expect(qdrantMock.getAllPoints()).toHaveLength(1);
+    expect(await DocumentChunkModel.countDocuments({})).toBe(1);
 
     const recovered = await recoverInterruptedIngestions({
-      embeddingClient: createMockEmbeddingClient(),
-      qdrantClient: qdrantMock.client
+      embeddingClient: createMockEmbeddingClient()
     });
     expect(recovered).toBe(1);
 
@@ -123,10 +113,10 @@ describe('Background Ingestion Recovery & Safe Retry', () => {
     expect(updatedDoc!.status).toBe('ready');
     expect(updatedDoc!.activeVersion).toBe(1);
 
-    const points = qdrantMock.getAllPoints();
-    expect(points).toHaveLength(1);
-    expect(points[0].payload.chunkIndex).toBe(0);
-    expect(points[0].payload.isActiveVersion).toBe(true);
+    const chunks = await DocumentChunkModel.find({});
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0].chunkIndex).toBe(0);
+    expect(chunks[0].isActiveVersion).toBe(true);
   });
 
   it('allows safely retrying a failed upload via POST /api/documents/:id/retry', async () => {

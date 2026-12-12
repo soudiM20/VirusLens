@@ -6,22 +6,24 @@ import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../app.js';
 import { connectDatabase, disconnectDatabase } from '../../config/db.js';
-import { setQdrantClientForTesting, type QdrantClientLike } from '../../config/qdrant.js';
 import { Chat } from '../../models/Chat.js';
 import { ChatMessage } from '../../models/ChatMessage.js';
 import { DeletionJob } from '../../models/DeletionJob.js';
 import { DocumentModel } from '../../models/Document.js';
+import { DocumentChunkModel } from '../../models/DocumentChunk.js';
 import { DocumentVersion } from '../../models/DocumentVersion.js';
 import { User } from '../../models/User.js';
 import { setOpenAIClientForTesting, type EmbeddingClientLike } from '../../services/embedding.service.js';
 import { waitForAllIngestions } from '../../services/ingestion.service.js';
 import { setChatClientForTesting } from '../../services/rag.service.js';
-import { upsertDocumentVectors } from '../../services/vector.service.js';
+import {
+  setVectorSearchRunnerForTesting,
+  upsertDocumentVectors
+} from '../../services/vector.service.js';
 import {
   createMockChatClient,
   createMockEmbeddingClient,
-  deterministicMockVector,
-  InMemoryQdrantMock
+  deterministicMockVector
 } from '../helpers/mockClients.js';
 import { createMultiPageTestPdf, createSinglePageTextPdf } from '../helpers/pdfFixtures.js';
 
@@ -62,7 +64,6 @@ function createKeywordEmbeddingClient(): EmbeddingClientLike {
 describe('RAG Pipeline & Chat History API (/api/chats)', () => {
   let mongoServer: MongoMemoryServer;
   let tempUploadDir: string;
-  const qdrantMock = new InMemoryQdrantMock();
   const app = createApp();
 
   beforeAll(async () => {
@@ -71,15 +72,14 @@ describe('RAG Pipeline & Chat History API (/api/chats)', () => {
     tempUploadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'virallens-rag-'));
     process.env.UPLOAD_DIR = tempUploadDir;
     setOpenAIClientForTesting(createKeywordEmbeddingClient());
-    setQdrantClientForTesting(qdrantMock.client);
   });
 
   beforeEach(async () => {
     await waitForAllIngestions();
-    qdrantMock.resetPoints();
     setOpenAIClientForTesting(createKeywordEmbeddingClient());
-    setQdrantClientForTesting(qdrantMock.client);
+    setVectorSearchRunnerForTesting(null);
     setChatClientForTesting(null);
+    await DocumentChunkModel.deleteMany({});
     await ChatMessage.deleteMany({});
     await Chat.deleteMany({});
     await DeletionJob.deleteMany({});
@@ -91,7 +91,7 @@ describe('RAG Pipeline & Chat History API (/api/chats)', () => {
   afterAll(async () => {
     await waitForAllIngestions();
     setOpenAIClientForTesting(null);
-    setQdrantClientForTesting(null);
+    setVectorSearchRunnerForTesting(null);
     setChatClientForTesting(null);
     await disconnectDatabase();
     await mongoServer.stop();
@@ -387,8 +387,8 @@ describe('RAG Pipeline & Chat History API (/api/chats)', () => {
       .attach('file', v2Pdf, { filename: 'Warranty_v2.pdf', contentType: 'application/pdf' });
     await waitForAllIngestions();
 
-    // Even if an orphaned stale v1 point lingered in Qdrant with isActiveVersion=true,
-    // MongoDB defense-in-depth must still reject version 1!
+    // Even if an orphaned stale v1 chunk lingered in documentchunks with isActiveVersion=true,
+    // MongoDB DocumentModel defense-in-depth must still reject version 1!
     await upsertDocumentVectors({
       chunks: [
         {
@@ -403,8 +403,7 @@ describe('RAG Pipeline & Chat History API (/api/chats)', () => {
       ],
       documentName: 'Warranty_v1.pdf',
       embeddings: [deterministicMockVector('warranty')],
-      isActiveVersion: true,
-      client: qdrantMock.client
+      isActiveVersion: true
     });
 
     const chatId = await createChatSession(token);
@@ -507,7 +506,7 @@ describe('RAG Pipeline & Chat History API (/api/chats)', () => {
     expect(res.body.assistantMessage.citations).toHaveLength(0);
   });
 
-  it('handles OpenAI and Qdrant failures cleanly without saving partial messages', async () => {
+  it('handles OpenAI and Vector Search failures cleanly without saving partial messages', async () => {
     const { token } = await registerUser('rag-fail@example.com');
     await uploadReadyPdf(
       token,
@@ -534,20 +533,18 @@ describe('RAG Pipeline & Chat History API (/api/chats)', () => {
     expect(llmFailRes.status).toBe(502);
     expect(llmFailRes.body.error.code).toBe('LLM_FAILED');
 
-    // 2. Qdrant retrieval failure
-    setQdrantClientForTesting({
-      ...qdrantMock.client,
-      query: async () => {
-        throw new Error('Qdrant connection refused');
-      }
-    } as QdrantClientLike);
+    // 2. Vector Search retrieval failure
+    setVectorSearchRunnerForTesting(async () => {
+      throw new Error('Atlas vector search connection refused');
+    });
 
-    const qdrantFailRes = await request(app)
+    const vectorFailRes = await request(app)
       .post(`/api/chats/${chatId}/messages`)
       .set('Authorization', `Bearer ${token}`)
       .send({ question: 'What is the pricing?' });
-    expect(qdrantFailRes.status).toBe(503);
-    expect(qdrantFailRes.body.error.code).toBe('QDRANT_ERROR');
+    expect(vectorFailRes.status).toBe(503);
+    expect(vectorFailRes.body.error.code).toBe('VECTOR_STORE_ERROR');
+    setVectorSearchRunnerForTesting(null);
 
     // No broken messages persisted
     const historyRes = await request(app)

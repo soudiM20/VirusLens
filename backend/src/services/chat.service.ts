@@ -117,7 +117,7 @@ export async function sendChatMessage(
   userId: string,
   chatId: string,
   input: SendMessageInput,
-  ragDeps: Pick<AskRagInput, 'embeddingClient' | 'qdrantClient' | 'chatClient'> = {}
+  ragDeps: Pick<AskRagInput, 'embeddingClient' | 'vectorSearchRunner' | 'chatClient'> = {}
 ): Promise<{
   chat: ChatDto;
   userMessage: ChatMessageDto;

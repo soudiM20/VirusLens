@@ -37,7 +37,7 @@ const combinedEnv = {
 if (!hasEnvFile && !combinedEnv.MONGODB_URI) {
   console.error('\n[ViralLens] Missing .env configuration.');
   console.error('  1. Copy .env.example to .env at the repository root.');
-  console.error('  2. Fill in MONGODB_URI, JWT_SECRET, QDRANT_URL, and OPENAI_API_KEY.');
+  console.error('  2. Fill in MONGODB_URI, JWT_SECRET, and OPENAI_API_KEY.');
   console.error('  3. Re-run `npm run dev` (or `npm run build && npm run start`).\n');
   process.exit(1);
 }
@@ -46,7 +46,6 @@ const missingOrPlaceholder = [];
 const checks = [
   ['JWT_SECRET', 'replace-with-'],
   ['MONGODB_URI', '<username>'],
-  ['QDRANT_URL', ''],
   ['OPENAI_API_KEY', 'sk-replace-with-']
 ];
 
@@ -60,7 +59,7 @@ for (const [key, placeholder] of checks) {
 if (missingOrPlaceholder.length > 0) {
   console.error('\n[ViralLens] Incomplete environment configuration in .env:');
   console.error(`  Please set valid values for: ${missingOrPlaceholder.join(', ')}`);
-  console.error('  See README.md for MongoDB Atlas, Qdrant, and OpenAI setup steps.\n');
+  console.error('  See README.md for MongoDB Atlas and OpenAI setup steps.\n');
   process.exit(1);
 }
 

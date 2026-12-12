@@ -1,0 +1,57 @@
+services:
+  - type: web
+    name: virallens-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install && npm run build
+    startCommand: npm run start
+    healthCheckPath: /api/health
+    disk:
+      name: virallens-uploads
+      mountPath: /var/data/uploads
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: COOKIE_SAME_SITE
+        value: none
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: FRONTEND_URL
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_EMBEDDING_MODEL
+        value: text-embedding-3-small
+      - key: OPENAI_CHAT_MODEL
+        value: gpt-4o-mini
+      - key: EMBEDDING_BATCH_SIZE
+        value: "50"
+      - key: EMBEDDING_DIMENSIONS
+        value: "1536"
+      - key: RAG_TOP_K
+        value: "8"
+      - key: RAG_MIN_SCORE
+        value: "0.625"
+      - key: RAG_MAX_CONTEXT_CHARS
+        value: "12000"
+      - key: RAG_MAX_OUTPUT_TOKENS
+        value: "900"
+      - key: MAX_FILE_SIZE_MB
+        value: "25"
+      - key: MAX_OCR_PAGES
+        value: "30"
+      - key: OCR_MIN_PAGE_CHARS
+        value: "30"
+      - key: UPLOAD_DIR
+        value: /var/data/uploads
+      - key: CHUNK_SIZE
+        value: "1200"
+      - key: CHUNK_OVERLAP
+        value: "200"
+      - key: INGESTION_RECOVERY_MS
+        value: "60000"

@@ -177,7 +177,7 @@ export function UploadDropzone({
             <div>
               <p className="text-xs font-semibold text-slate-900">Private &amp; isolated</p>
               <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                Per-user storage, Qdrant tenant filters, and prompt-injection defense.
+                Per-user storage, Atlas Vector Search tenant filters, and prompt-injection defense.
               </p>
             </div>
           </div>

@@ -30,7 +30,7 @@ Standard error envelope returned on `4xx` / `5xx`:
   "status": "ok",
   "service": "virallens-backend",
   "database": "connected",
-  "qdrant": "connected",
+  "vectorSearch": "mongodb-atlas",
   "timestamp": "2026-12-11T12:00:00.000Z"
 }
 ```
@@ -108,13 +108,13 @@ All endpoints enforce `req.user.id` ownership; documents owned by other users re
 
 ### `POST /api/documents/:id/retry`
 - **Auth:** Required
-- **Behavior:** Retries ingestion for `latestVersion` when its status is `'failed'` (cleaning any partial Qdrant points first).
+- **Behavior:** Retries ingestion for `latestVersion` when its status is `'failed'` (cleaning any partial vector chunks first).
 - **Response (`202`):** `{ "document": DocumentDto, "version": DocumentVersionDto }`
 - **Errors:** `404 DOCUMENT_NOT_FOUND | VERSION_NOT_FOUND`, `409 VERSION_NOT_RETRYABLE`.
 
 ### `DELETE /api/documents/:id`
 - **Auth:** Required
-- **Behavior:** Marks document `'deleting'` immediately, purges Qdrant vectors, private disk files across all versions, and MongoDB `Document`/`DocumentVersion` records via a durable `DeletionJob`.
+- **Behavior:** Marks document `'deleting'` immediately, purges `documentchunks` vectors, private disk files across all versions, and MongoDB `Document`/`DocumentVersion` records via a durable `DeletionJob`.
 - **Response (`200` when immediate, `202` when external store failed and queued for retry):**
 ```json
 {
@@ -183,7 +183,7 @@ All endpoints enforce `req.user.id` ownership on both chats and scoped documents
   }
 }
 ```
-- **Errors:** `400 VALIDATION_ERROR`, `404 CHAT_NOT_FOUND | DOCUMENT_NOT_FOUND`, `409 DOCUMENT_NOT_READY`, `429 LLM_RATE_LIMITED | RATE_LIMIT_EXCEEDED`, `502 LLM_FAILED | RAG_INVALID_LLM_RESPONSE | RAG_EMPTY_LLM_RESPONSE`, `503 OPENAI_NOT_CONFIGURED | QDRANT_ERROR`.
+- **Errors:** `400 VALIDATION_ERROR`, `404 CHAT_NOT_FOUND | DOCUMENT_NOT_FOUND`, `409 DOCUMENT_NOT_READY`, `429 LLM_RATE_LIMITED | RATE_LIMIT_EXCEEDED`, `502 LLM_FAILED | RAG_INVALID_LLM_RESPONSE | RAG_EMPTY_LLM_RESPONSE`, `503 OPENAI_NOT_CONFIGURED | VECTOR_STORE_ERROR`.
 
 ### `DELETE /api/chats/:chatId`
 - **Auth:** Required

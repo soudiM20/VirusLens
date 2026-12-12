@@ -64,7 +64,7 @@ export function DeleteConfirmModal({
               </h1>
               <p className="mt-1.5 text-sm text-slate-600">
                 <strong className="font-medium text-slate-900">{doc.originalFilename}</strong>{' '}
-                and all of its versions, stored PDF files, and Qdrant vectors will be permanently erased.
+                and all of its versions, stored PDF files, and vector embeddings will be permanently erased.
               </p>
             </div>
           </div>

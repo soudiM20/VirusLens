@@ -236,8 +236,7 @@ export async function retryUserDocumentIngestion(
   await deleteVersionVectors({
     userId,
     documentId,
-    documentVersion: latestVersion.versionNumber,
-    client: deps.qdrantClient
+    documentVersion: latestVersion.versionNumber
   }).catch(() => undefined);
 
   latestVersion.status = 'pending';

@@ -1,10 +1,9 @@
 import { env } from '../config/env.js';
-import type { QdrantClientLike } from '../config/qdrant.js';
 import { DocumentModel } from '../models/Document.js';
 import type { IVerifiedCitation } from '../models/ChatMessage.js';
 import { ApiError } from '../utils/ApiError.js';
 import { generateEmbeddings, type EmbeddingClientLike } from './embedding.service.js';
-import { searchActiveUserVectors } from './vector.service.js';
+import { searchActiveUserVectors, type VectorSearchRunner } from './vector.service.js';
 
 export interface RetrievedEvidence {
   citationId: string;
@@ -28,7 +27,7 @@ export interface RetrieveEvidenceInput {
   minScore?: number;
   maxContextChars?: number;
   embeddingClient?: EmbeddingClientLike;
-  qdrantClient?: QdrantClientLike;
+  vectorSearchRunner?: VectorSearchRunner;
 }
 
 export interface RetrieveEvidenceResult {
@@ -96,7 +95,7 @@ export async function retrieveRelevantEvidence(
     minScore = env.RAG_MIN_SCORE,
     maxContextChars = env.RAG_MAX_CONTEXT_CHARS,
     embeddingClient,
-    qdrantClient
+    vectorSearchRunner
   } = input;
 
   let targetDocFilterIds: string[] | undefined;
@@ -149,7 +148,7 @@ export async function retrieveRelevantEvidence(
     documentIds: readyDocumentIds,
     limit: topK,
     scoreThreshold: minScore,
-    client: qdrantClient
+    vectorSearchRunner
   });
 
   // Defense-in-depth verification against live MongoDB ownership and activeVersion

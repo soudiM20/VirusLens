@@ -10,7 +10,7 @@ A full-stack, multi-tenant Retrieval-Augmented Generation (RAG) SaaS application
 - **Secure PDF Ingestion:** Drag-and-drop PDF upload with real progress tracking, `.pdf`/MIME/`%PDF-` magic-byte validation, private UUID storage, and non-blocking async processing.
 - **Table & Scanned-PDF Support:** Page-by-page `pdfjs-dist` extraction that preserves page numbers and reconstructs multi-column tables (` | ` delimiters), plus selective per-page OCR fallback (`@napi-rs/canvas` + `tesseract.js`) capped by `MAX_OCR_PAGES`.
 - **Atomic Document Versioning:** Replace documents safely—new versions ingest independently and only become searchable after embedding & vector cutover succeed; failed replacements preserve the last valid active version.
-- **Verifiable Hard Deletion:** Deleting a document immediately hides it from retrieval and synchronizes deletion across Qdrant vectors, private disk files, and MongoDB using a retryable `DeletionJob` outbox.
+- **Verifiable Hard Deletion:** Deleting a document immediately hides it from retrieval and synchronizes deletion across MongoDB `documentchunks` vectors, private disk files, and document metadata using a retryable `DeletionJob` outbox.
 - **Grounded RAG & Citation Verification:** Queries filter strictly by `userId` and `isActiveVersion: true`, escape delimiter tags to defend against prompt injection in untrusted PDFs, verify every LLM citation ID server-side, and fail closed (`grounded: false`) when evidence is insufficient.
 - **SaaS Workspace UI:** Landing page, login/signup pages, overview dashboard, filterable document table with version history modal, `⌘K` global search, multi-document chat workspace, and split-pane/drawer citation viewer.
 
@@ -32,7 +32,7 @@ A full-stack, multi-tenant Retrieval-Augmented Generation (RAG) SaaS application
 | **Frontend** | Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS v4, Lucide Icons |
 | **Backend** | Node.js, Express.js, TypeScript, Zod, Multer 2, Helmet, Express Rate Limit |
 | **Database** | MongoDB Atlas (Mongoose) |
-| **Vector Store** | Qdrant (`@qdrant/js-client-rest`) |
+| **Vector Store** | MongoDB Atlas Vector Search (`virallens_vector_index` on `documentchunks`) |
 | **AI & PDF/OCR** | OpenAI SDK (`text-embedding-3-small`, `gpt-4o-mini`), `pdfjs-dist`, `@napi-rs/canvas`, `tesseract.js` |
 | **Auth** | JWT (`jsonwebtoken`, `HttpOnly` cookies + Bearer fallback), `bcrypt` |
 | **Testing** | Vitest, Supertest, `mongodb-memory-server`, React Testing Library, `pdf-lib` |
@@ -48,7 +48,7 @@ Detailed diagrams and module breakdowns are documented in:
 
 **RAG Pipeline Summary:**
 1. Embed the user's question (`text-embedding-3-small`).
-2. Search Qdrant with mandatory `{ userId, isActiveVersion: true }` and optional ready `documentIds` filters (`RAG_TOP_K`, `RAG_MIN_SCORE`).
+2. Search MongoDB Atlas Vector Search (`$vectorSearch` on `documentchunks` via `virallens_vector_index`) with mandatory `{ userId, isActiveVersion: true }` and optional ready `documentIds` pre-filters (`RAG_TOP_K`, `RAG_MIN_SCORE`).
 3. Cross-check returned chunks against live MongoDB `Document.activeVersion` (defense-in-depth) and cap context by `RAG_MAX_CONTEXT_CHARS`.
 4. Short-circuit without calling the LLM if no ready documents or relevant chunks match.
 5. Escape delimiter tags in retrieved chunks (`<retrieved_documents> / <source>`), instruct the LLM to treat document text strictly as untrusted data, and require structured JSON (`{ answered, answer, citedIds }`).
@@ -60,8 +60,7 @@ Detailed diagrams and module breakdowns are documented in:
 
 ### Prerequisites
 - Node.js `>= 20` (developed on `v24.14.0`) and npm `>= 10`
-- A **MongoDB Atlas** cluster URI (or local MongoDB URI)
-- A **Qdrant** instance (Qdrant Cloud URL + API key, or local Qdrant via Docker)
+- A **MongoDB Atlas** cluster URI (with Atlas Vector Search enabled)
 - An **OpenAI API key**
 
 ### 1. Install all dependencies
@@ -86,9 +85,6 @@ Edit `.env` with real values (both `backend/` and `frontend/` read from this sin
 | `JWT_SECRET` | Random secret (`>= 16` chars, `32+` recommended) | *(required)* |
 | `JWT_EXPIRES_IN` | JWT expiration | `7d` |
 | `MONGODB_URI` | MongoDB Atlas connection string | *(required)* |
-| `QDRANT_URL` | Qdrant Cloud or local URL | `http://localhost:6333` |
-| `QDRANT_API_KEY` | Qdrant Cloud API key (blank for local) | *(optional locally)* |
-| `QDRANT_COLLECTION` | Qdrant collection name | `virallens_chunks` |
 | `OPENAI_API_KEY` | OpenAI API key | *(required)* |
 | `OPENAI_EMBEDDING_MODEL` | Embedding model | `text-embedding-3-small` |
 | `OPENAI_CHAT_MODEL` | Chat completion model | `gpt-4o-mini` |
@@ -107,9 +103,8 @@ Edit `.env` with real values (both `backend/` and `frontend/` read from this sin
 | `INGESTION_RECOVERY_MS` | Recovery/deletion retry sweep interval (ms) | `60000` |
 | `NEXT_PUBLIC_API_URL` | Public URL of Express API used by Next.js | `http://localhost:5000` |
 
-### Database, Qdrant & OpenAI Setup Notes
-- **MongoDB Atlas:** Create a cluster, allow your IP (or `0.0.0.0/0` for cloud hosts), create a DB user, and paste the `mongodb+srv://...` URI into `MONGODB_URI`. Mongoose creates indexes automatically.
-- **Qdrant:** Create a free cluster in Qdrant Cloud (or run `docker compose up -d qdrant` if Docker is installed—*note: `docker-compose.yml` is provided, though not executed in an environment without Docker*). On startup, `ensureQdrantCollection()` automatically creates `virallens_chunks` (`1536` Cosine dimensions) and payload indexes (`userId`, `documentId`, `documentVersion`, `isActiveVersion`, `pageNumber`).
+### Database, Vector Search & OpenAI Setup Notes
+- **MongoDB Atlas:** Create a cluster, allow your IP (or `0.0.0.0/0` for cloud hosts), create a DB user, and paste the `mongodb+srv://...` URI into `MONGODB_URI`. Mongoose creates standard indexes automatically, and `ensureVectorIndex()` attempts to create the `virallens_vector_index` Atlas Vector Search index on `documentchunks` (`1536` dimensions, `cosine` similarity, filter fields `userId`, `documentId`, `documentVersion`, `isActiveVersion`) if your database user has search-index permissions.
 - **OpenAI:** Set `OPENAI_API_KEY` in `.env` with billing enabled for `text-embedding-3-small` and `gpt-4o-mini`.
 
 ---
@@ -137,9 +132,9 @@ npm run typecheck
 npm test
 ```
 
-- **Backend (`npm --prefix backend test`):** 12 Vitest suites (51 tests) using `mongodb-memory-server`, real `pdfjs-dist` + `pdf-lib` PDF generation, and deterministic mocked OpenAI/Qdrant clients.
+- **Backend (`npm --prefix backend test`):** 12 Vitest suites (55 tests) using `mongodb-memory-server`, real `pdfjs-dist` + `pdf-lib` PDF generation, and deterministic mocked OpenAI clients.
 - **Frontend (`npm --prefix frontend test`):** 4 Vitest + React Testing Library suites (11 tests).
-- **Important Honesty Note:** Automated suites and live browser QA used `mongodb-memory-server` and mocked OpenAI/Qdrant clients. Live cloud connectivity against MongoDB Atlas, Qdrant Cloud, and OpenAI API must be verified with your real `.env` credentials.
+- **Important Honesty Note:** Automated suites used `mongodb-memory-server` (with in-process cosine fallback for `$vectorSearch`) and mocked OpenAI clients. Live `$vectorSearch` queries against MongoDB Atlas and live OpenAI API calls must be verified with your real `.env` credentials and Atlas `virallens_vector_index`.
 
 ---
 
@@ -165,6 +160,6 @@ npm test
 
 ### Biggest Engineering & Product Risks
 1. **Complex PDF Layouts & Heavy Scanned Docs:** Borderless multi-line tables and large scanned PDFs (> `MAX_OCR_PAGES`) can degrade extraction accuracy or latency; OCR is sequential and memory-bounded, and docs exceeding `MAX_OCR_PAGES` fail explicitly rather than silently dropping pages.
-2. **External Service Latency / Quotas:** OpenAI rate limits or Qdrant transient outages can delay ingestion or chat; mitigated via exponential backoff retries and partial-deletion outbox recovery.
+2. **External Service Latency / Quotas:** OpenAI rate limits or MongoDB Atlas transient outages can delay ingestion or chat; mitigated via exponential backoff retries and partial-deletion outbox recovery.
 3. **Cross-Origin Cookie Deployment Misconfiguration:** Deploying frontend and backend on separate root domains without HTTPS and `COOKIE_SAME_SITE=none` will cause browsers to withhold `HttpOnly` cookies.
-4. **Ephemeral Container Disks:** Deploying `backend/` on ephemeral-filesystem hosts (without a persistent volume) will lose uploaded PDFs on redeploy, breaking `GET /api/documents/:id/file` previews while vectors remain in Qdrant.
+4. **Ephemeral Container Disks:** Deploying `backend/` on ephemeral-filesystem hosts (without a persistent volume) will lose uploaded PDFs on redeploy, breaking `GET /api/documents/:id/file` previews while vector chunks remain in MongoDB Atlas.

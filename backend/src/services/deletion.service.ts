@@ -1,4 +1,3 @@
-import { getQdrantClient, type QdrantClientLike } from '../config/qdrant.js';
 import { DeletionJob, type IDeletionJob } from '../models/DeletionJob.js';
 import { DocumentModel } from '../models/Document.js';
 import { DocumentVersion } from '../models/DocumentVersion.js';
@@ -8,7 +7,7 @@ import { deletePrivatePdf } from './storage.service.js';
 import { deleteDocumentVectors } from './vector.service.js';
 
 export interface DeletionDeps {
-  qdrantClient?: QdrantClientLike;
+  deleteVectorsFn?: (params: { userId: string; documentId: string }) => Promise<void>;
   deleteFileFn?: (storageRef: string) => Promise<void>;
 }
 
@@ -35,17 +34,16 @@ export async function executeDeletionJob(
 
   const userId = job.userId.toString();
   const documentId = job.documentId.toString();
-  const qdrantClient = deps.qdrantClient ?? getQdrantClient();
+  const deleteVectors = deps.deleteVectorsFn ?? deleteDocumentVectors;
   const deleteFile = deps.deleteFileFn ?? deletePrivatePdf;
 
   try {
-    if (!job.qdrantDeleted) {
-      await deleteDocumentVectors({
+    if (!job.vectorsDeleted) {
+      await deleteVectors({
         userId,
-        documentId,
-        client: qdrantClient
+        documentId
       });
-      job.qdrantDeleted = true;
+      job.vectorsDeleted = true;
       await job.save();
     }
 
@@ -82,7 +80,7 @@ export async function executeDeletionJob(
       jobId: job._id.toString(),
       documentId,
       attempts: job.attempts,
-      qdrantDeleted: job.qdrantDeleted,
+      vectorsDeleted: job.vectorsDeleted,
       filesDeleted: job.filesDeleted,
       error: message
     });
@@ -119,7 +117,7 @@ export async function coordinateDocumentDeletion(
         userId: doc.userId,
         documentId: doc._id,
         storageRefs: Array.from(storageRefs),
-        qdrantDeleted: false,
+        vectorsDeleted: false,
         filesDeleted: false,
         mongoDeleted: false,
         status: 'pending',

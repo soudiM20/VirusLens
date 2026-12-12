@@ -7,7 +7,7 @@ export interface IDeletionJob extends MongooseDocument {
   userId: mongoose.Types.ObjectId;
   documentId: mongoose.Types.ObjectId;
   storageRefs: string[];
-  qdrantDeleted: boolean;
+  vectorsDeleted: boolean;
   filesDeleted: boolean;
   mongoDeleted: boolean;
   status: DeletionJobStatus;
@@ -36,7 +36,7 @@ const deletionJobSchema = new Schema<IDeletionJob>(
       type: [String],
       default: []
     },
-    qdrantDeleted: {
+    vectorsDeleted: {
       type: Boolean,
       required: true,
       default: false

@@ -6,20 +6,19 @@ import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../app.js';
 import { connectDatabase, disconnectDatabase } from '../../config/db.js';
-import { setQdrantClientForTesting } from '../../config/qdrant.js';
 import { DeletionJob } from '../../models/DeletionJob.js';
 import { DocumentModel } from '../../models/Document.js';
+import { DocumentChunkModel } from '../../models/DocumentChunk.js';
 import { DocumentVersion } from '../../models/DocumentVersion.js';
 import { User } from '../../models/User.js';
 import { setOpenAIClientForTesting } from '../../services/embedding.service.js';
 import { waitForAllIngestions } from '../../services/ingestion.service.js';
-import { createMockEmbeddingClient, InMemoryQdrantMock } from '../helpers/mockClients.js';
+import { createMockEmbeddingClient } from '../helpers/mockClients.js';
 import { createMultiPageTestPdf } from '../helpers/pdfFixtures.js';
 
 describe('Document Management & Ingestion API (/api/documents)', () => {
   let mongoServer: MongoMemoryServer;
   let tempUploadDir: string;
-  const qdrantMock = new InMemoryQdrantMock();
   const app = createApp();
 
   beforeAll(async () => {
@@ -28,12 +27,11 @@ describe('Document Management & Ingestion API (/api/documents)', () => {
     tempUploadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'virallens-uploads-'));
     process.env.UPLOAD_DIR = tempUploadDir;
     setOpenAIClientForTesting(createMockEmbeddingClient());
-    setQdrantClientForTesting(qdrantMock.client);
   });
 
   beforeEach(async () => {
     await waitForAllIngestions();
-    qdrantMock.resetPoints();
+    await DocumentChunkModel.deleteMany({});
     await DeletionJob.deleteMany({});
     await DocumentVersion.deleteMany({});
     await DocumentModel.deleteMany({});
@@ -43,7 +41,6 @@ describe('Document Management & Ingestion API (/api/documents)', () => {
   afterAll(async () => {
     await waitForAllIngestions();
     setOpenAIClientForTesting(null);
-    setQdrantClientForTesting(null);
     await disconnectDatabase();
     await mongoServer.stop();
     await fs.rm(tempUploadDir, { recursive: true, force: true });

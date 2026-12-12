@@ -3,25 +3,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../app.js';
 import { connectDatabase, disconnectDatabase } from '../../config/db.js';
-import { setQdrantClientForTesting, type QdrantClientLike } from '../../config/qdrant.js';
 import { DeletionJob } from '../../models/DeletionJob.js';
 import { DocumentModel } from '../../models/Document.js';
+import { DocumentChunkModel } from '../../models/DocumentChunk.js';
 import { DocumentVersion } from '../../models/DocumentVersion.js';
 import { User } from '../../models/User.js';
 import { processPendingDeletionJobs } from '../../services/deletion.service.js';
 import { setOpenAIClientForTesting } from '../../services/embedding.service.js';
 import { waitForAllIngestions } from '../../services/ingestion.service.js';
 import { countDocumentVectors } from '../../services/vector.service.js';
-import { createMockEmbeddingClient, InMemoryQdrantMock } from '../helpers/mockClients.js';
+import { createMockEmbeddingClient } from '../helpers/mockClients.js';
 import { createSinglePageTextPdf } from '../helpers/pdfFixtures.js';
 
 describe('Coordinated Deletion Synchronization & Retry', () => {
   let mongoServer: MongoMemoryServer;
   let tempUploadDir: string;
-  const qdrantMock = new InMemoryQdrantMock();
   const app = createApp();
 
   beforeAll(async () => {
@@ -30,13 +29,11 @@ describe('Coordinated Deletion Synchronization & Retry', () => {
     tempUploadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'virallens-del-'));
     process.env.UPLOAD_DIR = tempUploadDir;
     setOpenAIClientForTesting(createMockEmbeddingClient());
-    setQdrantClientForTesting(qdrantMock.client);
   });
 
   beforeEach(async () => {
     await waitForAllIngestions();
-    qdrantMock.resetPoints();
-    setQdrantClientForTesting(qdrantMock.client);
+    await DocumentChunkModel.deleteMany({});
     await DeletionJob.deleteMany({});
     await DocumentVersion.deleteMany({});
     await DocumentModel.deleteMany({});
@@ -46,13 +43,14 @@ describe('Coordinated Deletion Synchronization & Retry', () => {
   afterAll(async () => {
     await waitForAllIngestions();
     setOpenAIClientForTesting(null);
-    setQdrantClientForTesting(null);
     await disconnectDatabase();
     await mongoServer.stop();
     await fs.rm(tempUploadDir, { recursive: true, force: true });
   });
 
-  async function uploadReadyDoc(email: string): Promise<{ token: string; userId: string; docId: string; diskPath: string }> {
+  async function uploadReadyDoc(
+    email: string
+  ): Promise<{ token: string; userId: string; docId: string; diskPath: string }> {
     const reg = await request(app).post('/api/auth/register').send({
       name: 'Deletion Tester',
       email,
@@ -75,7 +73,7 @@ describe('Coordinated Deletion Synchronization & Retry', () => {
     return { token, userId, docId, diskPath };
   }
 
-  it('removes Qdrant vectors, disk files across versions, and MongoDB docs on delete', async () => {
+  it('removes MongoDB chunk vectors, disk files across versions, and MongoDB docs on delete', async () => {
     const { token, userId, docId, diskPath } = await uploadReadyDoc('del-full@example.com');
 
     // Upload a v2 replacement so there are 2 stored files to clean up
@@ -88,7 +86,7 @@ describe('Coordinated Deletion Synchronization & Retry', () => {
 
     const v2Doc = await DocumentModel.findById(docId);
     const v2DiskPath = path.resolve(tempUploadDir, v2Doc!.storedFileRef);
-    expect(await countDocumentVectors({ userId, documentId: docId, client: qdrantMock.client })).toBe(1);
+    expect(await countDocumentVectors({ userId, documentId: docId })).toBe(1);
 
     const delRes = await request(app)
       .delete(`/api/documents/${docId}`)
@@ -96,28 +94,26 @@ describe('Coordinated Deletion Synchronization & Retry', () => {
 
     expect(delRes.status).toBe(200);
     expect(delRes.body.status).toBe('completed');
-    expect(await countDocumentVectors({ userId, documentId: docId, client: qdrantMock.client })).toBe(0);
+    expect(await countDocumentVectors({ userId, documentId: docId })).toBe(0);
     await expect(fs.stat(diskPath)).rejects.toThrow();
     await expect(fs.stat(v2DiskPath)).rejects.toThrow();
     expect(await DocumentModel.findById(docId)).toBeNull();
     expect(await DocumentVersion.find({ documentId: docId })).toHaveLength(0);
   });
 
-  it('handles partial Qdrant deletion failure, hides document immediately, and succeeds on idempotent retry', async () => {
+  it('handles partial vector deletion failure, hides document immediately, and succeeds on idempotent retry', async () => {
     const { token, userId, docId, diskPath } = await uploadReadyDoc('del-partial@example.com');
 
-    // Simulate Qdrant failing during delete
-    const failingQdrantClient: QdrantClientLike = {
-      ...qdrantMock.client,
-      delete: async () => {
-        throw new Error('Qdrant transient timeout');
-      }
-    };
-    setQdrantClientForTesting(failingQdrantClient);
+    // Simulate MongoDB vector deletion failing once during delete
+    const deleteSpy = vi
+      .spyOn(DocumentChunkModel, 'deleteMany')
+      .mockRejectedValueOnce(new Error('Transient vector delete timeout'));
 
     const delRes = await request(app)
       .delete(`/api/documents/${docId}`)
       .set('Authorization', `Bearer ${token}`);
+
+    deleteSpy.mockRestore();
 
     expect(delRes.status).toBe(202);
     expect(delRes.body.status).toBe('deleting');
@@ -137,34 +133,27 @@ describe('Coordinated Deletion Synchronization & Retry', () => {
     const job = await DeletionJob.findOne({ documentId: docId });
     expect(job).not.toBeNull();
     expect(job!.status).toBe('failed');
-    expect(job!.qdrantDeleted).toBe(false);
+    expect(job!.vectorsDeleted).toBe(false);
     expect(job!.attempts).toBe(1);
 
-    // Restore healthy Qdrant and run retry worker
-    setQdrantClientForTesting(qdrantMock.client);
-    const completed = await processPendingDeletionJobs(
-      { qdrantClient: qdrantMock.client },
-      { ignoreRetrySchedule: true }
-    );
+    // Run retry worker with healthy MongoDB
+    const completed = await processPendingDeletionJobs({}, { ignoreRetrySchedule: true });
     expect(completed).toBe(1);
 
     // Verify all stores are now clean and retry is idempotent
-    expect(await countDocumentVectors({ userId, documentId: docId, client: qdrantMock.client })).toBe(0);
+    expect(await countDocumentVectors({ userId, documentId: docId })).toBe(0);
     await expect(fs.stat(diskPath)).rejects.toThrow();
     expect(await DocumentModel.findById(docId)).toBeNull();
     expect(await DocumentVersion.find({ documentId: docId })).toHaveLength(0);
 
     const updatedJob = await DeletionJob.findById(job!._id);
     expect(updatedJob!.status).toBe('completed');
-    expect(updatedJob!.qdrantDeleted).toBe(true);
+    expect(updatedJob!.vectorsDeleted).toBe(true);
     expect(updatedJob!.filesDeleted).toBe(true);
     expect(updatedJob!.mongoDeleted).toBe(true);
 
     // Second pass does nothing (idempotent)
-    const secondRun = await processPendingDeletionJobs(
-      { qdrantClient: qdrantMock.client },
-      { ignoreRetrySchedule: true }
-    );
+    const secondRun = await processPendingDeletionJobs({}, { ignoreRetrySchedule: true });
     expect(secondRun).toBe(0);
   });
 });

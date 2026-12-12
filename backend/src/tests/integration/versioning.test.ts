@@ -6,24 +6,19 @@ import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../app.js';
 import { connectDatabase, disconnectDatabase } from '../../config/db.js';
-import { setQdrantClientForTesting } from '../../config/qdrant.js';
 import { DocumentModel } from '../../models/Document.js';
+import { DocumentChunkModel } from '../../models/DocumentChunk.js';
 import { DocumentVersion } from '../../models/DocumentVersion.js';
 import { User } from '../../models/User.js';
 import { setOpenAIClientForTesting } from '../../services/embedding.service.js';
 import { waitForAllIngestions } from '../../services/ingestion.service.js';
 import { searchActiveUserVectors } from '../../services/vector.service.js';
-import {
-  createMockEmbeddingClient,
-  deterministicMockVector,
-  InMemoryQdrantMock
-} from '../helpers/mockClients.js';
+import { createMockEmbeddingClient, deterministicMockVector } from '../helpers/mockClients.js';
 import { createSinglePageTextPdf } from '../helpers/pdfFixtures.js';
 
 describe('Document Version Replacement (/api/documents/:id/replace)', () => {
   let mongoServer: MongoMemoryServer;
   let tempUploadDir: string;
-  const qdrantMock = new InMemoryQdrantMock();
   const app = createApp();
 
   beforeAll(async () => {
@@ -32,12 +27,11 @@ describe('Document Version Replacement (/api/documents/:id/replace)', () => {
     tempUploadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'virallens-ver-'));
     process.env.UPLOAD_DIR = tempUploadDir;
     setOpenAIClientForTesting(createMockEmbeddingClient());
-    setQdrantClientForTesting(qdrantMock.client);
   });
 
   beforeEach(async () => {
     await waitForAllIngestions();
-    qdrantMock.resetPoints();
+    await DocumentChunkModel.deleteMany({});
     await DocumentVersion.deleteMany({});
     await DocumentModel.deleteMany({});
     await User.deleteMany({});
@@ -46,7 +40,6 @@ describe('Document Version Replacement (/api/documents/:id/replace)', () => {
   afterAll(async () => {
     await waitForAllIngestions();
     setOpenAIClientForTesting(null);
-    setQdrantClientForTesting(null);
     await disconnectDatabase();
     await mongoServer.stop();
     await fs.rm(tempUploadDir, { recursive: true, force: true });
@@ -76,11 +69,10 @@ describe('Document Version Replacement (/api/documents/:id/replace)', () => {
     const docId = uploadRes.body.document.id as string;
     await waitForAllIngestions();
 
-    // Verify v1 is active in Qdrant
+    // Verify v1 is active in MongoDB documentchunks
     let hits = await searchActiveUserVectors({
       userId,
-      queryVector: deterministicMockVector('refund days'),
-      client: qdrantMock.client
+      queryVector: deterministicMockVector('refund days')
     });
     expect(hits).toHaveLength(1);
     expect(hits[0].payload.documentVersion).toBe(1);
@@ -99,16 +91,15 @@ describe('Document Version Replacement (/api/documents/:id/replace)', () => {
     expect(replaceRes.body.version.versionNumber).toBe(2);
     await waitForAllIngestions();
 
-    // Verify only v2 is active and v1 vectors were purged from Qdrant
-    const allPoints = qdrantMock.getAllPoints();
-    expect(allPoints).toHaveLength(1);
-    expect(allPoints[0].payload.documentVersion).toBe(2);
-    expect(allPoints[0].payload.isActiveVersion).toBe(true);
+    // Verify only v2 is active and v1 vectors were purged from MongoDB
+    const allChunks = await DocumentChunkModel.find({});
+    expect(allChunks).toHaveLength(1);
+    expect(allChunks[0].documentVersion).toBe(2);
+    expect(allChunks[0].isActiveVersion).toBe(true);
 
     hits = await searchActiveUserVectors({
       userId,
-      queryVector: deterministicMockVector('refund days'),
-      client: qdrantMock.client
+      queryVector: deterministicMockVector('refund days')
     });
     expect(hits).toHaveLength(1);
     expect(hits[0].payload.documentVersion).toBe(2);
@@ -145,8 +136,7 @@ describe('Document Version Replacement (/api/documents/:id/replace)', () => {
     // Retrieval still returns v2 only!
     hits = await searchActiveUserVectors({
       userId,
-      queryVector: deterministicMockVector('refund days'),
-      client: qdrantMock.client
+      queryVector: deterministicMockVector('refund days')
     });
     expect(hits).toHaveLength(1);
     expect(hits[0].payload.documentVersion).toBe(2);

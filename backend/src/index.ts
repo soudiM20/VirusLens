@@ -1,7 +1,7 @@
 import { createApp } from './app.js';
 import { connectDatabase } from './config/db.js';
 import { env } from './config/env.js';
-import { ensureQdrantCollection } from './config/qdrant.js';
+import { ensureVectorIndex } from './config/vectorIndex.js';
 import { processPendingDeletionJobs } from './services/deletion.service.js';
 import { recoverInterruptedIngestions } from './services/ingestion.service.js';
 import { logger } from './utils/logger.js';
@@ -9,12 +9,11 @@ import { logger } from './utils/logger.js';
 async function bootstrap(): Promise<void> {
   await connectDatabase(env.MONGODB_URI);
 
-  try {
-    await ensureQdrantCollection();
-  } catch (error) {
-    logger.warn('Qdrant collection initialization deferred; check QDRANT_URL/API_KEY', {
-      error: error instanceof Error ? error.message : String(error)
-    });
+  const vectorIndexStatus = await ensureVectorIndex();
+  if (vectorIndexStatus === 'ready') {
+    logger.info('MongoDB Atlas Vector Search index is ready');
+  } else {
+    logger.warn('MongoDB Atlas Vector Search index status at startup', { vectorIndexStatus });
   }
 
   // Recover any interrupted ingestions or pending deletions from a previous run
