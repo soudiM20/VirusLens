@@ -1,25 +1,34 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { env } from '../config/env.js';
+import mongoose from 'mongoose';
 import { ApiError } from '../utils/ApiError.js';
 
-const SAFE_SEGMENT = /^[a-zA-Z0-9_-]+$/;
+export const PDF_GRIDFS_BUCKET = 'pdf_uploads';
 
-function getStorageRoot(): string {
-  const configured = process.env.UPLOAD_DIR || env.UPLOAD_DIR;
-  return path.resolve(configured);
+const SAFE_SEGMENT = /^[a-zA-Z0-9_-]+$/;
+const STORAGE_REF_PATTERN = /^([a-zA-Z0-9_-]+)\/([a-f0-9]{24})\.pdf$/;
+
+function getGridFsBucket(): mongoose.mongo.GridFSBucket {
+  const db = mongoose.connection.db;
+  if (!db || mongoose.connection.readyState !== 1) {
+    throw new ApiError(500, 'Database connection is not ready for file storage', 'STORAGE_NOT_READY');
+  }
+  return new mongoose.mongo.GridFSBucket(db, { bucketName: PDF_GRIDFS_BUCKET });
 }
 
-function resolveSafePath(storageRef: string): string {
-  const root = getStorageRoot();
+function parseStorageRef(storageRef: string): {
+  userId: string;
+  objectId: mongoose.Types.ObjectId;
+} {
   const normalized = storageRef.replace(/\\/g, '/');
-  const resolved = path.resolve(root, normalized);
-
-  if (!resolved.startsWith(root + path.sep)) {
+  const match = STORAGE_REF_PATTERN.exec(normalized);
+  if (!match) {
     throw new ApiError(400, 'Invalid storage reference', 'INVALID_STORAGE_REF');
   }
-  return resolved;
+  const [, userId, hexId] = match;
+  return {
+    userId,
+    objectId: new mongoose.Types.ObjectId(hexId)
+  };
 }
 
 export interface StoredFileResult {
@@ -28,19 +37,33 @@ export interface StoredFileResult {
   fileSize: number;
 }
 
+/**
+ * Stores a private user PDF in MongoDB GridFS under `pdf_uploads`,
+ * binding ownership metadata to `userId` for tenant isolation.
+ */
 export async function savePrivatePdf(userId: string, buffer: Buffer): Promise<StoredFileResult> {
   if (!SAFE_SEGMENT.test(userId)) {
     throw new ApiError(400, 'Invalid user identifier for storage', 'INVALID_USER_ID');
   }
 
-  const fileId = crypto.randomUUID();
-  const storageRef = `${userId}/${fileId}.pdf`;
-  const targetPath = resolveSafePath(storageRef);
-
-  await fs.mkdir(path.dirname(targetPath), { recursive: true });
-  await fs.writeFile(targetPath, buffer, { flag: 'wx' });
-
+  const bucket = getGridFsBucket();
+  const objectId = new mongoose.Types.ObjectId();
+  const storageRef = `${userId}/${objectId.toHexString()}.pdf`;
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+
+  await new Promise<void>((resolve, reject) => {
+    const uploadStream = bucket.openUploadStreamWithId(objectId, storageRef, {
+      metadata: {
+        userId,
+        sha256,
+        contentType: 'application/pdf'
+      }
+    });
+
+    uploadStream.on('error', reject);
+    uploadStream.on('finish', () => resolve());
+    uploadStream.end(buffer);
+  });
 
   return {
     storageRef,
@@ -49,19 +72,66 @@ export async function savePrivatePdf(userId: string, buffer: Buffer): Promise<St
   };
 }
 
+/**
+ * Reads a private user PDF from MongoDB GridFS, verifying both the
+ * GridFS ObjectId and `metadata.userId` ownership.
+ */
 export async function readPrivatePdf(storageRef: string): Promise<Buffer> {
-  const targetPath = resolveSafePath(storageRef);
-  return fs.readFile(targetPath);
+  const { userId, objectId } = parseStorageRef(storageRef);
+  const bucket = getGridFsBucket();
+
+  const files = await bucket
+    .find({ _id: objectId, 'metadata.userId': userId })
+    .limit(1)
+    .toArray();
+
+  if (files.length === 0) {
+    throw new ApiError(404, 'Stored PDF file not found', 'FILE_NOT_FOUND');
+  }
+
+  return new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    const downloadStream = bucket.openDownloadStream(objectId);
+
+    downloadStream.on('data', (chunk: Buffer) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    downloadStream.on('error', reject);
+    downloadStream.on('end', () => resolve(Buffer.concat(chunks)));
+  });
 }
 
+/**
+ * Checks whether a private user PDF exists in MongoDB GridFS.
+ */
+export async function privatePdfExists(storageRef: string): Promise<boolean> {
+  const { userId, objectId } = parseStorageRef(storageRef);
+  const bucket = getGridFsBucket();
+
+  const files = await bucket
+    .find({ _id: objectId, 'metadata.userId': userId })
+    .limit(1)
+    .toArray();
+
+  return files.length > 0;
+}
+
+/**
+ * Permanently deletes a private user PDF and all its GridFS chunks.
+ * Ignores missing files to keep deletion retries idempotent.
+ */
 export async function deletePrivatePdf(storageRef: string): Promise<void> {
-  const targetPath = resolveSafePath(storageRef);
-  try {
-    await fs.unlink(targetPath);
-  } catch (err) {
-    const nodeErr = err as NodeJS.ErrnoException;
-    if (nodeErr.code !== 'ENOENT') {
-      throw err;
-    }
+  const { userId, objectId } = parseStorageRef(storageRef);
+  const bucket = getGridFsBucket();
+
+  const files = await bucket
+    .find({ _id: objectId, 'metadata.userId': userId })
+    .limit(1)
+    .toArray();
+
+  if (files.length === 0) {
+    return;
   }
+
+  await bucket.delete(objectId);
 }

@@ -1,7 +1,5 @@
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../app.js';
@@ -13,19 +11,17 @@ import { DocumentVersion } from '../../models/DocumentVersion.js';
 import { User } from '../../models/User.js';
 import { setOpenAIClientForTesting } from '../../services/embedding.service.js';
 import { waitForAllIngestions } from '../../services/ingestion.service.js';
+import { PDF_GRIDFS_BUCKET, privatePdfExists } from '../../services/storage.service.js';
 import { createMockEmbeddingClient } from '../helpers/mockClients.js';
 import { createMultiPageTestPdf } from '../helpers/pdfFixtures.js';
 
 describe('Document Management & Ingestion API (/api/documents)', () => {
   let mongoServer: MongoMemoryServer;
-  let tempUploadDir: string;
   const app = createApp();
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
     await connectDatabase(mongoServer.getUri());
-    tempUploadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'virallens-uploads-'));
-    process.env.UPLOAD_DIR = tempUploadDir;
     setOpenAIClientForTesting(createMockEmbeddingClient());
   });
 
@@ -36,6 +32,8 @@ describe('Document Management & Ingestion API (/api/documents)', () => {
     await DocumentVersion.deleteMany({});
     await DocumentModel.deleteMany({});
     await User.deleteMany({});
+    await mongoose.connection.db?.collection(`${PDF_GRIDFS_BUCKET}.files`).deleteMany({});
+    await mongoose.connection.db?.collection(`${PDF_GRIDFS_BUCKET}.chunks`).deleteMany({});
   });
 
   afterAll(async () => {
@@ -43,7 +41,6 @@ describe('Document Management & Ingestion API (/api/documents)', () => {
     setOpenAIClientForTesting(null);
     await disconnectDatabase();
     await mongoServer.stop();
-    await fs.rm(tempUploadDir, { recursive: true, force: true });
   });
 
   async function registerAndGetToken(email: string, name = 'Test User'): Promise<string> {
@@ -231,8 +228,8 @@ describe('Document Management & Ingestion API (/api/documents)', () => {
 
     const dbDoc = await DocumentModel.findById(docId);
     expect(dbDoc).not.toBeNull();
-    const diskPath = path.resolve(tempUploadDir, dbDoc!.storedFileRef);
-    await expect(fs.stat(diskPath)).resolves.toBeDefined();
+    const storageRef = dbDoc!.storedFileRef;
+    expect(await privatePdfExists(storageRef)).toBe(true);
 
     const delRes = await request(app)
       .delete(`/api/documents/${docId}`)
@@ -242,8 +239,8 @@ describe('Document Management & Ingestion API (/api/documents)', () => {
     expect(delRes.body.deletedDocumentId).toBe(docId);
     expect(delRes.body.deletedVersionsCount).toBe(1);
 
-    // Verify disk file, MongoDB Document, and MongoDB DocumentVersion are gone
-    await expect(fs.stat(diskPath)).rejects.toThrow();
+    // Verify GridFS file, MongoDB Document, and MongoDB DocumentVersion are gone
+    expect(await privatePdfExists(storageRef)).toBe(false);
     expect(await DocumentModel.findById(docId)).toBeNull();
     expect(await DocumentVersion.find({ documentId: docId })).toHaveLength(0);
 

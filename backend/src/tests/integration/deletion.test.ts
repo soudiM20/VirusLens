@@ -1,7 +1,5 @@
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../app.js';
@@ -14,20 +12,18 @@ import { User } from '../../models/User.js';
 import { processPendingDeletionJobs } from '../../services/deletion.service.js';
 import { setOpenAIClientForTesting } from '../../services/embedding.service.js';
 import { waitForAllIngestions } from '../../services/ingestion.service.js';
+import { PDF_GRIDFS_BUCKET, privatePdfExists } from '../../services/storage.service.js';
 import { countDocumentVectors } from '../../services/vector.service.js';
 import { createMockEmbeddingClient } from '../helpers/mockClients.js';
 import { createSinglePageTextPdf } from '../helpers/pdfFixtures.js';
 
 describe('Coordinated Deletion Synchronization & Retry', () => {
   let mongoServer: MongoMemoryServer;
-  let tempUploadDir: string;
   const app = createApp();
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
     await connectDatabase(mongoServer.getUri());
-    tempUploadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'virallens-del-'));
-    process.env.UPLOAD_DIR = tempUploadDir;
     setOpenAIClientForTesting(createMockEmbeddingClient());
   });
 
@@ -38,6 +34,8 @@ describe('Coordinated Deletion Synchronization & Retry', () => {
     await DocumentVersion.deleteMany({});
     await DocumentModel.deleteMany({});
     await User.deleteMany({});
+    await mongoose.connection.db?.collection(`${PDF_GRIDFS_BUCKET}.files`).deleteMany({});
+    await mongoose.connection.db?.collection(`${PDF_GRIDFS_BUCKET}.chunks`).deleteMany({});
   });
 
   afterAll(async () => {
@@ -45,12 +43,11 @@ describe('Coordinated Deletion Synchronization & Retry', () => {
     setOpenAIClientForTesting(null);
     await disconnectDatabase();
     await mongoServer.stop();
-    await fs.rm(tempUploadDir, { recursive: true, force: true });
   });
 
   async function uploadReadyDoc(
     email: string
-  ): Promise<{ token: string; userId: string; docId: string; diskPath: string }> {
+  ): Promise<{ token: string; userId: string; docId: string; storageRef: string }> {
     const reg = await request(app).post('/api/auth/register').send({
       name: 'Deletion Tester',
       email,
@@ -69,12 +66,11 @@ describe('Coordinated Deletion Synchronization & Retry', () => {
     await waitForAllIngestions();
 
     const dbDoc = await DocumentModel.findById(docId);
-    const diskPath = path.resolve(tempUploadDir, dbDoc!.storedFileRef);
-    return { token, userId, docId, diskPath };
+    return { token, userId, docId, storageRef: dbDoc!.storedFileRef };
   }
 
-  it('removes MongoDB chunk vectors, disk files across versions, and MongoDB docs on delete', async () => {
-    const { token, userId, docId, diskPath } = await uploadReadyDoc('del-full@example.com');
+  it('removes MongoDB chunk vectors, GridFS files across versions, and MongoDB docs on delete', async () => {
+    const { token, userId, docId, storageRef } = await uploadReadyDoc('del-full@example.com');
 
     // Upload a v2 replacement so there are 2 stored files to clean up
     const v2Pdf = await createSinglePageTextPdf('Secret Memo v2', 'Updated sensitive data.');
@@ -85,8 +81,10 @@ describe('Coordinated Deletion Synchronization & Retry', () => {
     await waitForAllIngestions();
 
     const v2Doc = await DocumentModel.findById(docId);
-    const v2DiskPath = path.resolve(tempUploadDir, v2Doc!.storedFileRef);
+    const v2StorageRef = v2Doc!.storedFileRef;
     expect(await countDocumentVectors({ userId, documentId: docId })).toBe(1);
+    expect(await privatePdfExists(storageRef)).toBe(true);
+    expect(await privatePdfExists(v2StorageRef)).toBe(true);
 
     const delRes = await request(app)
       .delete(`/api/documents/${docId}`)
@@ -95,14 +93,14 @@ describe('Coordinated Deletion Synchronization & Retry', () => {
     expect(delRes.status).toBe(200);
     expect(delRes.body.status).toBe('completed');
     expect(await countDocumentVectors({ userId, documentId: docId })).toBe(0);
-    await expect(fs.stat(diskPath)).rejects.toThrow();
-    await expect(fs.stat(v2DiskPath)).rejects.toThrow();
+    expect(await privatePdfExists(storageRef)).toBe(false);
+    expect(await privatePdfExists(v2StorageRef)).toBe(false);
     expect(await DocumentModel.findById(docId)).toBeNull();
     expect(await DocumentVersion.find({ documentId: docId })).toHaveLength(0);
   });
 
   it('handles partial vector deletion failure, hides document immediately, and succeeds on idempotent retry', async () => {
-    const { token, userId, docId, diskPath } = await uploadReadyDoc('del-partial@example.com');
+    const { token, userId, docId, storageRef } = await uploadReadyDoc('del-partial@example.com');
 
     // Simulate MongoDB vector deletion failing once during delete
     const deleteSpy = vi
@@ -142,7 +140,7 @@ describe('Coordinated Deletion Synchronization & Retry', () => {
 
     // Verify all stores are now clean and retry is idempotent
     expect(await countDocumentVectors({ userId, documentId: docId })).toBe(0);
-    await expect(fs.stat(diskPath)).rejects.toThrow();
+    expect(await privatePdfExists(storageRef)).toBe(false);
     expect(await DocumentModel.findById(docId)).toBeNull();
     expect(await DocumentVersion.find({ documentId: docId })).toHaveLength(0);
 

@@ -2,14 +2,11 @@ services:
   - type: web
     name: virallens-backend
     runtime: node
+    plan: free
     rootDir: backend
     buildCommand: npm install && npm run build
     startCommand: npm run start
     healthCheckPath: /api/health
-    disk:
-      name: virallens-uploads
-      mountPath: /var/data/uploads
-      sizeGB: 1
     envVars:
       - key: NODE_ENV
         value: production
@@ -47,8 +44,6 @@ services:
         value: "30"
       - key: OCR_MIN_PAGE_CHARS
         value: "30"
-      - key: UPLOAD_DIR
-        value: /var/data/uploads
       - key: CHUNK_SIZE
         value: "1200"
       - key: CHUNK_OVERLAP
